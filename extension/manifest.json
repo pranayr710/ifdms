@@ -1,0 +1,35 @@
+{
+  "manifest_version": 3,
+  "name": "IFDMS Focus Monitor",
+  "version": "1.0",
+  "description": "Context-Aware Focus Intelligence — browser layer for IFDMS",
+  "permissions": [
+    "tabs",
+    "storage",
+    "alarms",
+    "declarativeNetRequest",
+    "declarativeNetRequestFeedback",
+    "scripting",
+    "idle"
+  ],
+  "host_permissions": ["<all_urls>"],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": ["<all_urls>"],
+      "js": ["content.js"],
+      "run_at": "document_idle"
+    }
+  ],
+  "action": {
+    "default_popup": "popup/popup.html",
+    "default_title": "IFDMS Focus Monitor"
+  },
+  "declarative_net_request": {
+    "rule_resources": [
+      { "id": "dynamic_rules", "enabled": true, "path": "rules.json" }
+    ]
+  }
+}

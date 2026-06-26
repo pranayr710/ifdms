@@ -1,0 +1,66 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>Site Blocked — IFDMS</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body {
+      background: #0d0d1a;
+      color: #fff;
+      font-family: 'Courier New', monospace;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      min-height: 100vh;
+      flex-direction: column;
+      gap: 24px;
+    }
+    .icon { font-size: 72px; }
+    h1 { font-size: 36px; color: #e74c3c; letter-spacing: 4px; }
+    p { color: #aaa; font-size: 16px; max-width: 420px; text-align: center; line-height: 1.6; }
+    .url { color: #555; font-size: 13px; margin-top: -10px; }
+    button {
+      margin-top: 10px;
+      background: transparent;
+      border: 2px solid #4a90e2;
+      color: #4a90e2;
+      padding: 12px 28px;
+      border-radius: 8px;
+      font-family: inherit;
+      font-size: 15px;
+      cursor: pointer;
+      transition: all 0.2s;
+    }
+    button:hover { background: #4a90e2; color: #fff; }
+    .score-bar {
+      width: 260px; height: 8px;
+      background: #1e1e2e; border-radius: 4px; overflow: hidden;
+    }
+    .score-fill {
+      height: 100%; background: linear-gradient(90deg, #e74c3c, #f39c12);
+      width: 0%; transition: width 0.5s;
+    }
+    small { color: #555; }
+  </style>
+</head>
+<body>
+  <div class="icon">🧠</div>
+  <h1>FOCUS LOCK</h1>
+  <p>This site is blocked to protect your focus session. Stay on track — you're doing great.</p>
+  <p class="url" id="blocked-url"></p>
+  <div class="score-bar"><div class="score-fill" id="score-fill"></div></div>
+  <small id="score-label">Loading focus score...</small>
+  <button onclick="history.back()">← Go Back</button>
+
+  <script>
+    document.getElementById("blocked-url").textContent = document.referrer || location.href;
+
+    // Try to load current score from local storage (written by popup)
+    const score = parseInt(localStorage.getItem("ifdms_score") || "500");
+    const pct = (score / 1000) * 100;
+    document.getElementById("score-fill").style.width = pct + "%";
+    document.getElementById("score-label").textContent = "Current Focus Score: " + score + " / 1000";
+  </script>
+</body>
+</html>

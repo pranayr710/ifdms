@@ -1,0 +1,21 @@
+# Python
+backend/venv/
+backend/.venv/
+venv/
+.venv/
+__pycache__/
+*.pyc
+
+# Databases
+backend/*.db
+backend/*.db-shm
+backend/*.db-wal
+*.db
+
+# Java / Maven
+target/
+*.class
+
+# IDEs
+.vscode/
+.idea/

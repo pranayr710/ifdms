@@ -1,0 +1,157 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>IFDMS</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body {
+      width: 300px;
+      background: #12121a;
+      color: #fff;
+      font-family: 'Courier New', monospace;
+      padding: 18px;
+    }
+    .header {
+      display: flex; align-items: center; justify-content: space-between;
+      margin-bottom: 16px;
+    }
+    .header h2 { font-size: 14px; letter-spacing: 2px; color: #4a90e2; }
+    .status-dot {
+      width: 10px; height: 10px; border-radius: 50%;
+      background: #555; transition: background 0.3s;
+    }
+    .status-dot.connected { background: #2ecc71; }
+
+    .score-ring {
+      text-align: center; margin-bottom: 16px;
+    }
+    .score-ring canvas { display: block; margin: 0 auto; }
+    .score-val { font-size: 32px; font-weight: bold; margin-top: -55px; text-align: center; }
+    .score-label { font-size: 11px; color: #666; text-align: center; margin-top: 2px; margin-bottom: 16px; }
+
+    .intent-badge {
+      text-align: center; font-size: 13px; font-weight: bold;
+      padding: 6px; border-radius: 6px; margin-bottom: 12px;
+      background: #1e1e2e; letter-spacing: 1px;
+    }
+    .streak { color: #aaa; font-size: 12px; text-align: center; margin-bottom: 14px; }
+    .tab-row { display: flex; justify-content: center; gap: 14px; margin-bottom: 14px; }
+    .stat-chip {
+      font-size: 11px; color: #777; background: #1e1e2e;
+      padding: 4px 10px; border-radius: 12px; white-space: nowrap;
+    }
+    .stat-chip span { color: #fff; font-weight: bold; }
+
+    .section-title { font-size: 10px; color: #555; letter-spacing: 1px; margin-bottom: 6px; text-transform: uppercase; }
+
+    .mode-btns { display: flex; gap: 5px; margin-bottom: 10px; flex-wrap: wrap; }
+    .mode-btn {
+      flex: 1; min-width: 60px; padding: 7px 0; border: 1px solid #333;
+      background: transparent; color: #aaa; border-radius: 6px;
+      font-family: inherit; font-size: 11px; cursor: pointer;
+      transition: all 0.2s;
+    }
+    .mode-btn.active { border-color: #4a90e2; color: #4a90e2; background: #1a2030; }
+    .mode-btn:hover { border-color: #666; color: #fff; }
+
+    .action-row { display: flex; gap: 6px; margin-bottom: 14px; }
+    .action-btn {
+      flex: 1; padding: 7px 0; border: 1px solid #555; background: transparent;
+      color: #aaa; border-radius: 6px; font-family: inherit; font-size: 11px;
+      cursor: pointer; transition: all 0.2s;
+    }
+    .action-btn:hover { border-color: #e74c3c; color: #e74c3c; }
+    .action-btn.reclaim:hover { border-color: #e74c3c; color: #e74c3c; }
+    .action-btn.dash:hover { border-color: #4a90e2; color: #4a90e2; }
+
+    .alert-banner {
+      display: none; margin-bottom: 10px; padding: 7px 10px;
+      border-radius: 6px; font-size: 11px; text-align: center;
+      background: #2a1a1a; border: 1px solid #e74c3c; color: #e74c3c;
+    }
+
+    .exam-toggle {
+      display: flex; align-items: center; justify-content: space-between;
+      background: #1e1e2e; padding: 10px 12px; border-radius: 8px;
+      margin-bottom: 14px; cursor: pointer;
+    }
+    .exam-toggle span { font-size: 12px; }
+    .toggle-switch {
+      width: 36px; height: 18px; background: #333; border-radius: 9px;
+      position: relative; transition: background 0.2s;
+    }
+    .toggle-switch.on { background: #e74c3c; }
+    .toggle-knob {
+      position: absolute; top: 2px; left: 2px;
+      width: 14px; height: 14px; background: #fff;
+      border-radius: 50%; transition: left 0.2s;
+    }
+    .toggle-switch.on .toggle-knob { left: 20px; }
+
+    .window-info {
+      background: #1e1e2e; padding: 10px; border-radius: 8px;
+      font-size: 11px; color: #888; margin-bottom: 14px;
+      max-height: 40px; overflow: hidden; text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .dashboard-link {
+      display: block; text-align: center;
+      padding: 8px; background: #1a2030; border: 1px solid #4a90e2;
+      color: #4a90e2; border-radius: 6px; font-size: 12px;
+      text-decoration: none; cursor: pointer; transition: all 0.2s;
+    }
+    .dashboard-link:hover { background: #4a90e2; color: #fff; }
+  </style>
+</head>
+<body>
+  <div class="header">
+    <h2>⚡ IFDMS</h2>
+    <div class="status-dot" id="dot"></div>
+  </div>
+
+  <div class="score-ring">
+    <canvas id="ring" width="100" height="100"></canvas>
+  </div>
+  <div class="score-val" id="score-val">–</div>
+  <div class="score-label">FOCUS SCORE / 1000</div>
+
+  <div class="intent-badge" id="intent-badge" style="color:#4a90e2">CONNECTING...</div>
+  <div class="streak" id="streak">Streak: – min</div>
+
+  <div class="tab-row">
+    <div class="stat-chip">Tabs: <span id="tab-count">–</span></div>
+    <div class="stat-chip">Switches: <span id="switch-count">–</span>/min</div>
+  </div>
+
+  <div class="alert-banner" id="alert-banner">–</div>
+
+  <div class="section-title">Session Mode</div>
+  <div class="mode-btns">
+    <button class="mode-btn active" data-mode="Balanced">Balanced</button>
+    <button class="mode-btn" data-mode="Deep">Deep</button>
+    <button class="mode-btn" data-mode="Light">Light</button>
+    <button class="mode-btn" data-mode="Pomodoro">🍅</button>
+    <button class="mode-btn" data-mode="Exam">Exam</button>
+  </div>
+
+  <div class="action-row">
+    <button class="action-btn reclaim" id="reclaim-btn">🧹 Reclaim Focus</button>
+  </div>
+
+  <div class="exam-toggle" id="exam-toggle">
+    <span>🔒 Exam Lock</span>
+    <div class="toggle-switch" id="exam-switch">
+      <div class="toggle-knob"></div>
+    </div>
+  </div>
+
+  <div class="section-title">Active Window</div>
+  <div class="window-info" id="window-info">Waiting for backend...</div>
+
+  <a class="dashboard-link" id="dash-link">📊 Open Analytics Dashboard</a>
+
+  <script src="popup.js"></script>
+</body>
+</html>
