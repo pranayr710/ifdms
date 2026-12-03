@@ -92,6 +92,15 @@ CI runs both on every push (`.github/workflows/ci.yml`).
 - [`docs/privacy.md`](docs/privacy.md): what is collected, where it goes, how long it stays
 - [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md), [`docs/DATABASE_SCHEMA.md`](docs/DATABASE_SCHEMA.md), [`docs/DESIGN.md`](docs/DESIGN.md): the app
 
+## Team
+
+- [@pranayr710](https://github.com/pranayr710): the daemon and extension
+  (IFDMS), the merge, security and privacy work, the app's Aurora Glass redesign and
+  correctness fixes
+- [@ysujith728](https://github.com/ysujith728) (Sujith): the app's foundation: offline-first PWA,
+  schedule and timetable engine, date navigation, the exact-second focus timer, theme
+  settings, YouTube and dev redirects
+
 ## History
 
 The daemon and extension were a separate project, IFDMS; they were merged here with
