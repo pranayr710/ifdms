@@ -13,8 +13,8 @@ Everything runs locally in your browser with **IndexedDB**—your personal sched
 
 ### 1. Run on Laptop / Desktop
 ```bash
-git clone https://github.com/pranayr710/DayForge.git
-cd DayForge/app
+git clone https://github.com/pranayr710/ifdms.git
+cd ifdms/app
 npm install
 npm run dev
 ```

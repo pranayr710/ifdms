@@ -2,7 +2,7 @@
 
 A Python process that runs on your computer, watches which window and browser tab you
 are using, decides whether that is focused work, and nudges or blocks when it is not.
-It was IFDMS (pranayr710/ifdms) before it joined DayForge; its history is kept here.
+It started as IFDMS, the first project in this repository; its history is kept here.
 
 ```
  ┌───────────── one process ─────────────────────────────────────────────┐

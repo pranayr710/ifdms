@@ -103,5 +103,7 @@ CI runs both on every push (`.github/workflows/ci.yml`).
 
 ## History
 
-The daemon and extension were a separate project, IFDMS; they were merged here with
-their history (`git log --follow daemon/core/classifier.py`).
+This repository started as IFDMS (the daemon and extension, first commit `525b881`). The
+DayForge app ([pranayr710/DayForge](https://github.com/pranayr710/DayForge)) was merged in
+with its history, and the IFDMS code moved to `daemon/` and `extension/`
+(`git log --follow daemon/core/classifier.py`).
