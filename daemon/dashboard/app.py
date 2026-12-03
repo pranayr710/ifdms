@@ -33,6 +33,7 @@ _achievements = None   # AchievementEngine (live instance from main.py)
 _gatekeeper   = None   # OSGatekeeper — for OS-level reclaim without extension
 _hosts        = None   # HostsBlocker — strict-mode all-browser blocking
 _on_shutdown  = None   # main.py's request_stop(); the Stop button calls it
+_on_mode      = None   # main.py's on_mode_change(): a hand-picked mode
 _token        = None   # shared secret, same as the WebSocket's
 _pairing      = None   # auth.Pairing — its current code is shown on the dashboard
 _live_state   = {      # Written by main loop
@@ -48,10 +49,11 @@ _live_state   = {      # Written by main loop
 
 def inject(db, ai_assistant=None, session_manager=None, achievement_engine=None,
            gatekeeper=None, hosts_blocker=None, token=None, pairing=None,
-           on_shutdown=None):
+           on_shutdown=None, on_mode=None):
     global _db, _ai, _session_mgr, _achievements, _gatekeeper, _hosts, _token, _pairing
-    global _on_shutdown
+    global _on_shutdown, _on_mode
     _on_shutdown  = on_shutdown
+    _on_mode      = on_mode
     _token        = token or auth.load_or_create_token()
     _pairing      = pairing
     _db           = db
@@ -330,7 +332,9 @@ def api_mode_get():
 def api_mode_set():
     body = request.get_json(force=True) or {}
     mode = body.get("mode", "Balanced")
-    if _session_mgr:
+    if _on_mode:
+        _on_mode(mode)                 # also sets the threshold and pauses plan-driven modes
+    elif _session_mgr:
         _session_mgr.set_mode(mode)
     return jsonify({"ok": True, "mode": mode})
 

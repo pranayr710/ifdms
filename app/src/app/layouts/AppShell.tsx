@@ -28,6 +28,7 @@ import { useFocusTimer } from '@/app/providers/FocusProvider';
 import { AuroraBackdrop, DayForgeLogo } from '@/components/shared/SharedComponents';
 import { Button } from '@/components/ui/Button';
 import { FocusModal } from '@/features/focus/FocusModal';
+import { DaemonChip } from '@/features/daemon/DaemonChip';
 import { cn } from '@/lib/utils';
 
 const DESKTOP_NAV = [
@@ -265,6 +266,7 @@ export function AppShell() {
               </span>
             </NavLink>
             <div className="flex items-center gap-2.5">
+              <DaemonChip compact />
               <span className="flex items-center gap-1.5 rounded-full df-well px-2.5 py-1 font-mono-tabular text-[11px] text-[var(--df-text-muted)]">
                 <span
                   className={cn(
@@ -324,6 +326,7 @@ export function AppShell() {
             </span>
           </div>
           <div className="flex items-center gap-2 shrink-0">
+            <DaemonChip />
             <Button variant="primary" size="sm" onClick={() => openFocus()} className="rounded-full px-4">
               <span className="relative flex h-3.5 w-3.5 items-center justify-center">
                 {isRunning && <span className="df-dot-live absolute inset-0 rounded-full text-white/70" />}

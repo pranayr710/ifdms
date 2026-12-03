@@ -41,6 +41,7 @@ import {
   SegmentedTabs,
 } from '@/components/ui/Primitives';
 import { cn } from '@/lib/utils';
+import { MeasuredFocusCard } from '@/features/daemon/MeasuredFocusCard';
 
 type AnalyticsPeriod = 'weekly' | 'monthly' | 'long_term';
 
@@ -230,6 +231,10 @@ export default function AnalyticsPage() {
             { value: 'long_term', label: 'Long-Term (2026–2028)' },
           ]}
         />
+      </Reveal>
+
+      <Reveal delay={0.06}>
+        <MeasuredFocusCard />
       </Reveal>
 
       {period === 'weekly' && (

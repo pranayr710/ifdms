@@ -159,6 +159,18 @@ class DBManager:
                     created_at DATETIME DEFAULT CURRENT_TIMESTAMP
                 );
 
+                -- Seconds spent focused / neutral / distracted per planned
+                -- DayForge block (or "Unplanned"), per day.
+                CREATE TABLE IF NOT EXISTS plan_focus (
+                    date TEXT NOT NULL,
+                    title TEXT NOT NULL,
+                    category TEXT DEFAULT '',
+                    focus_sec REAL DEFAULT 0,
+                    neutral_sec REAL DEFAULT 0,
+                    distraction_sec REAL DEFAULT 0,
+                    PRIMARY KEY (date, title)
+                );
+
                 CREATE TABLE IF NOT EXISTS block_schedules (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     domain TEXT NOT NULL,
@@ -482,6 +494,51 @@ class DBManager:
 
     # Tables that record what the user did, with the column that dates each row.
     # Settings (blocklist, whitelist, blocked apps, schedules, config) are not history.
+    # ── DayForge planner link ─────────────────────────────────────────────────
+
+    def add_plan_focus(self, title: str, category: str, bucket: str, seconds: float,
+                       day: str | None = None):
+        col = {"focus": "focus_sec", "neutral": "neutral_sec",
+               "distraction": "distraction_sec"}[bucket]
+        with self._conn() as conn:
+            conn.execute(f"""
+                INSERT INTO plan_focus (date, title, category, {col}) VALUES (?, ?, ?, ?)
+                ON CONFLICT(date, title) DO UPDATE SET {col} = {col} + excluded.{col},
+                                                       category = excluded.category
+            """, (day or date.today().isoformat(), title[:200], category[:32], seconds))
+
+    def get_planner_stats(self, day: str | None = None) -> dict:
+        """What the planner shows: measured focus for the day, per planned block,
+        per hour, and the windows that distracted most. Days and hours are local
+        time (SQLite stores CURRENT_TIMESTAMP in UTC)."""
+        day = day or date.today().isoformat()
+        with self._conn() as conn:
+            blocks = [dict(r) for r in conn.execute("""
+                SELECT title, category,
+                       ROUND(focus_sec / 60.0, 1)       AS focus_min,
+                       ROUND(neutral_sec / 60.0, 1)     AS neutral_min,
+                       ROUND(distraction_sec / 60.0, 1) AS distraction_min
+                FROM plan_focus WHERE date = ?
+                ORDER BY focus_sec + neutral_sec + distraction_sec DESC
+            """, (day,))]
+            hourly = [dict(r) for r in conn.execute("""
+                SELECT CAST(strftime('%H', timestamp, 'localtime') AS INTEGER) AS hour,
+                       ROUND(SUM(CASE WHEN label IN ('DEEP_FOCUS','STUDY') THEN 2 ELSE 0 END) / 60.0, 1) AS focus_min,
+                       ROUND(SUM(CASE WHEN label = 'DISTRACTION' THEN 2 ELSE 0 END) / 60.0, 1) AS distraction_min
+                FROM activity_events WHERE DATE(timestamp, 'localtime') = ?
+                GROUP BY hour ORDER BY hour
+            """, (day,))]
+            top = [dict(r) for r in conn.execute("""
+                SELECT trigger_app AS title, ROUND(COUNT(*) * 2 / 60.0, 1) AS minutes
+                FROM distraction_events
+                WHERE DATE(timestamp, 'localtime') = ? AND trigger_app != ''
+                GROUP BY trigger_app ORDER BY COUNT(*) DESC LIMIT 5
+            """, (day,))]
+        total = {k: round(sum(b[k] for b in blocks), 1)
+                 for k in ("focus_min", "neutral_min", "distraction_min")}
+        return {"date": day, **total, "blocks": blocks, "hourly": hourly,
+                "top_distractions": top}
+
     HISTORY_TABLES = {
         "activity_events":    "timestamp",
         "browser_events":     "timestamp",
@@ -492,6 +549,7 @@ class DBManager:
         "learned_patterns":   "last_seen",
         "sessions":           "start_time",
         "badges":             "unlocked_at",
+        "plan_focus":         "date",
     }
 
     def purge_older_than(self, days: int) -> int:

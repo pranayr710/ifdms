@@ -57,15 +57,34 @@ def token_matches(given: object, token: str) -> bool:
     return isinstance(given, str) and hmac.compare_digest(given.encode(), token.encode())
 
 
-def origin_allowed(origin: str | None, extension_ids: frozenset[str] = frozenset()) -> bool:
+# The DayForge planner (app/) is a web page, so it is let in by exact origin:
+# the Vite dev server and `vite preview` on this machine, plus any origin listed
+# in DAYFORGE_APP_ORIGINS (where you host the built app). Like the extension, it
+# must still pair or present the token.
+DEFAULT_APP_ORIGINS = frozenset({
+    "http://localhost:5173", "http://127.0.0.1:5173",
+    "http://localhost:4173", "http://127.0.0.1:4173",
+})
+
+
+def configured_app_origins() -> frozenset[str]:
+    raw = os.environ.get("DAYFORGE_APP_ORIGINS", "")
+    return DEFAULT_APP_ORIGINS | {x.strip().rstrip("/") for x in raw.split(",") if x.strip()}
+
+
+def origin_allowed(origin: str | None, extension_ids: frozenset[str] = frozenset(),
+                   app_origins: frozenset[str] = DEFAULT_APP_ORIGINS) -> bool:
     """
     No Origin header: a local program (the HUD, a script), not a web page. Browsers
     always send Origin on WebSocket handshakes, so a page cannot omit it.
     chrome-extension://…: the extension. If DAYFORGE_EXTENSION_IDS is set, only
     those IDs; otherwise any extension, which still has to pair or know the token.
+    The DayForge planner's own origins (exact match).
     Anything else (http://, https://, null, file://) is a web page: refused.
     """
     if origin is None:
+        return True
+    if origin.rstrip("/") in app_origins:
         return True
     prefix = "chrome-extension://"
     if not origin.startswith(prefix):

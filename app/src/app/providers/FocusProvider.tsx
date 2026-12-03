@@ -82,6 +82,8 @@ interface FocusContextValue {
   isRunning: boolean;
   hasLinkedTask: boolean;
   hasLinkedSchedule: boolean;
+  /** Category of the linked schedule block ('' if none), for the daemon link. */
+  linkedCategory: string;
   taskTitle: string;
   objective: string;
   plannedMinutes: number;
@@ -483,6 +485,7 @@ export function FocusProvider({ children }: { children: React.ReactNode }) {
         isRunning,
         hasLinkedTask: Boolean(taskId),
         hasLinkedSchedule: Boolean(scheduleBlock),
+        linkedCategory: scheduleBlock?.category ?? '',
         taskTitle,
         objective,
         plannedMinutes,

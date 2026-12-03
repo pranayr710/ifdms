@@ -71,6 +71,22 @@ INBOUND: dict[str, dict[str, tuple]] = {
     "reclaim_focus": {},
     "reclaim_focus_hud": {},
     "extension_connected": {"version": (_STR, False, _s(32))},
+    # From the DayForge planner (app/)
+    "plan_update": {
+        "block_id": (_STR, False, _s(128)),
+        "title": (_STR, False, _s(200)),
+        "category": (_STR, False, _s(32)),
+        "end_time": (_STR, False, _s(5)),
+        "next_title": (_STR, False, _s(200)),
+        "next_start": (_STR, False, _s(5)),
+        "auto_mode": (_BOOL, False, None),
+    },
+    "focus_timer": {
+        "state": (_STR, True, _one_of("running", "paused", "stopped")),
+        "title": (_STR, False, _s(200)),
+        "category": (_STR, False, _s(32)),
+    },
+    "stats_request": {},
 }
 
 # Messages the daemon sends. Listed for docs/protocol.md and its consistency test.
@@ -79,7 +95,7 @@ OUTBOUND = (
     "badge_unlocked", "loop_detected", "burnout_warning", "pomodoro_phase",
     "mode_changed", "sync_blocklist", "close_blocked_tabs", "set_exam_mode",
     "reclaim_focus", "reclaim_complete", "request_page_content", "page_summary",
-    "daemon_stopping",
+    "daemon_stopping", "stats", "plan_mode",
 )
 
 

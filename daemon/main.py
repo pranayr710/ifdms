@@ -23,6 +23,7 @@ from core.achievements import AchievementEngine
 from core.notifier import Notifier
 from core.procrastination import ProcrastinationDetector
 from core.os_gatekeeper import OSGatekeeper
+from core.plan_link import PlanLink
 from core.net_blocker import HostsBlocker
 from dashboard.app import inject as dash_inject, run_in_thread as dash_run, update_live_state
 
@@ -152,7 +153,7 @@ def _install_stop_handlers():
 
 
 dash_inject(db, ai, session_mgr, achievements, gatekeeper, hosts, token=token, pairing=pairing,
-            on_shutdown=request_stop)
+            on_shutdown=request_stop, on_mode=lambda m: on_mode_change(m))
 
 # Seed the WS server's pending-blocklist so the extension gets it on every
 # (re)connect — without this, a browser restart left the blocklist empty.
@@ -236,6 +237,7 @@ def on_page_content(payload: dict):
 
 
 def on_mode_change(mode: str, payload: dict = None):
+    plan.manual_mode_chosen()       # a hand-picked mode beats the plan until the block ends
     if mode == "Pomodoro" and payload:
         work_min  = int(payload.get("pomo_work_min",  25))
         break_min = int(payload.get("pomo_break_min", 5))
@@ -269,6 +271,44 @@ def on_user_action(payload: dict):
         intervention.dismiss()
         gatekeeper.restore_windows()   # un-minimize any windows we forcibly hid
 
+# ── DayForge planner link ─────────────────────────────────────────────────────
+
+plan = PlanLink()
+
+
+def apply_plan_mode():
+    """Switch to the mode the plan asks for (see core/plan_link.py)."""
+    wanted = plan.desired_mode(session_mgr.mode)
+    if not wanted or wanted[0] == session_mgr.mode:
+        return
+    mode, reason = wanted
+    session_mgr.set_mode(mode)
+    intervention.set_threshold(session_mgr.get_distraction_threshold())
+    print(f"  [Plan] {mode} mode for {reason}")
+    notifier.notify(f"{mode} mode", f"For {reason}.", tag="plan_mode", duration=5, cooldown=0)
+    ipc.broadcast_sync({"type": "plan_mode", "payload": {"mode": mode, "reason": reason}})
+
+
+def on_plan_update(payload: dict):
+    plan.update_plan(payload)
+    apply_plan_mode()
+
+
+def on_focus_timer(payload: dict):
+    plan.update_timer(payload)
+    apply_plan_mode()
+
+
+def on_stats_request() -> dict:
+    stats = db.get_planner_stats()
+    stats.update(score=round(scorer.score), mode=session_mgr.mode, label=last_label)
+    return stats
+
+
+ipc.on_plan_update(on_plan_update)
+ipc.on_focus_timer(on_focus_timer)
+ipc.on_stats_request(on_stats_request)
+
 ipc.on_browser_update(on_browser_update)
 ipc.on_page_content(on_page_content)
 ipc.on_mode_change(on_mode_change)
@@ -298,6 +338,16 @@ def handle_snapshot(snapshot):
         last_label = label
 
     score, delta = scorer.tick(label, 2.0)
+
+    # Planner link: the mode follows the plan, and every 2 s is booked against
+    # the planned block (only once the planner has connected at least once).
+    apply_plan_mode()
+    if plan.plan.updated_at or plan.timer.updated_at:
+        title, category = plan.attribution()
+        try:
+            db.add_plan_focus(title, category, plan.bucket(label), 2.0)
+        except Exception as e:
+            print(f"  [Plan] {e}")
     tier,  msg   = intervention.evaluate(label, 2.0)
 
     # ── Procrastination detection ─────────────────────────────────────────────
@@ -382,7 +432,7 @@ def handle_snapshot(snapshot):
     if tier != _prev_tier and 1 <= tier <= 3:
         left = intervention.seconds_until_block()
         text = {
-            1: (f"Distraction: {site}", "This is not your work. Switch back."),
+            1: (f"Distraction: {site}", plan.reminder()),
             2: (f"Reminder: still on {site}", f"The tab will be closed in {left} s."),
             3: (f"Last warning: {site}", f"Closing it in {left} s unless you switch."),
         }[tier]
@@ -478,7 +528,8 @@ def handle_snapshot(snapshot):
             "streak_min":     streak_min,
             "tab_count":      _tab_count,
             "context_switches": int(sw_rate),
-            "burnout_risk":   _burnout_info["burnout_risk"]
+            "burnout_risk":   _burnout_info["burnout_risk"],
+            "mode":           session_mgr.mode,
         }
     })
 

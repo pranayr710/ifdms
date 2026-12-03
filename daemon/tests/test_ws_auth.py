@@ -170,3 +170,38 @@ def test_the_token_file_is_created_owner_only_and_reused(dayforge_home):
 ])
 def test_origin_rule(origin, ok):
     assert auth.origin_allowed(origin) is ok
+
+
+@pytest.mark.parametrize("origin,ok", [
+    ("http://localhost:5173", True),       # the planner's dev server
+    ("http://127.0.0.1:4173", True),       # vite preview
+    ("http://localhost:5174", False),
+    ("https://localhost:5173.evil.example", False),
+])
+def test_planner_origin_rule(origin, ok):
+    assert auth.origin_allowed(origin) is ok
+
+
+def test_planner_must_still_authenticate_and_gets_stats_only_for_itself():
+    async def scenario(server, url, rec):
+        plans = []
+        server.on_plan_update(plans.append)
+        server.on_stats_request(lambda: {"focus_min": 12.5})
+        app = "http://localhost:5173"
+        async with websockets.connect(url, origin=app) as ws:            # no token
+            await ws.send(json.dumps({"type": "stats_request", "payload": {}}))
+            assert await closed_code(ws) == ws_server.CLOSE_AUTH_FAILED
+        async with websockets.connect(url, origin=app) as ws, \
+                websockets.connect(url, origin=EXT) as other:
+            for sock in (ws, other):
+                await sock.send(json.dumps({"type": "hello", "token": TOKEN}))
+                assert json.loads(await sock.recv())["type"] == "welcome"
+            await ws.send(json.dumps({"type": "plan_update", "payload": {
+                "block_id": "b", "title": "DSA practice", "category": "dsa"}}))
+            await ws.send(json.dumps({"type": "stats_request", "payload": {}}))
+            reply = json.loads(await asyncio.wait_for(ws.recv(), 2))
+            assert reply == {"type": "stats", "payload": {"focus_min": 12.5}}
+            with pytest.raises(asyncio.TimeoutError):                    # not broadcast
+                await asyncio.wait_for(other.recv(), 0.3)
+        return plans
+    assert run(scenario) == [{"block_id": "b", "title": "DSA practice", "category": "dsa"}]

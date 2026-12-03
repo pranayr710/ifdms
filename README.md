@@ -2,20 +2,20 @@
 
 **A local-first productivity system that knows what you are working on.**
 
-DayForge has three parts that run on your own machine and share no server:
+DayForge has three parts that run on your own machine and share no server. The planner
+says what you should be doing; the daemon sees what you are doing and keeps the two together.
 
 ```
- browser                         your computer
- ┌──────────────────────┐        ┌───────────────────────────────────────────┐
- │ extension/           │  WS    │ daemon/   (Python)                        │
- │ tab URL, title,      │◄──────►│ window + tab → focus label → score,       │
- │ blocking rules,      │ token  │ nudges, site/app blocking, page summaries │
- │ page text (opt-in)   │        │ SQLite · dashboard on 127.0.0.1:5000      │
- └──────────────────────┘        └───────────────────────────────────────────┘
- ┌──────────────────────┐
- │ app/   (React PWA)   │  timetable, routine, tasks, focus timer, learning
- │ IndexedDB, offline   │  and career tracking; works with no daemon at all
- └──────────────────────┘
+ browser                                    your computer
+ ┌───────────────────────────┐   WS     ┌───────────────────────────────────────────┐
+ │ app/   (React PWA)        │  token   │ daemon/   (Python)                        │
+ │ timetable, tasks, timer   │─────────►│ plan → mode (Deep / Balanced / Light),    │
+ │ "Planned vs. actual"      │◄─────────│ focus booked per planned block            │
+ └───────────────────────────┘ live+stats│                                           │
+ ┌───────────────────────────┐          │ window + tab → focus label → score,       │
+ │ extension/                │◄────────►│ warn → remind → close the tab,            │
+ │ tab URL, blocking rules   │  token   │ site/app blocking · SQLite · :5000        │
+ └───────────────────────────┘          └───────────────────────────────────────────┘
 ```
 
 | Folder | What | Stack |
@@ -23,6 +23,24 @@ DayForge has three parts that run on your own machine and share no server:
 | [`app/`](app/) | The planner: day/week/month schedule merged from a timetable and routines, tasks and habits, a focus timer that logs exact seconds, DSA and curriculum tracking, analytics. [User guide](app/README.md) | React 19, TypeScript, Vite, Dexie (IndexedDB), Workbox PWA |
 | [`daemon/`](daemon/) | Watches the active window and tab, labels it focused or distracted, scores the session, nudges, blocks sites and apps. [Details](daemon/README.md) | Python 3, asyncio WebSocket, Flask, SQLite |
 | [`extension/`](extension/) | The browser side: reports the active tab, applies blocking rules, closes distracting tabs | Chrome Manifest V3 |
+
+## Planner and daemon together
+
+Pair the planner once (Settings → Focus guard, with the code from
+`http://127.0.0.1:5000`), and then:
+
+- **Your timetable sets the strictness.** A DSA, project or placement block puts the daemon
+  in Deep mode, a class in Balanced, a break in Light; a running focus timer is always Deep.
+  A mode you pick by hand holds until the next block, Exam mode is never switched off for
+  you, and if the planner is closed for 10 minutes the daemon stops following it.
+- **Warnings name the plan:** "Distraction: YouTube. You planned DSA practice until 18:30."
+- **Planned vs. actual.** Every 2 seconds of activity is booked against the block planned
+  at that moment, so Analytics shows how much of each block was really focused, neutral or
+  distracted, by hour, and what pulled you away. Measured, not self-reported.
+- **Live status** in the planner's header: focused or distracted, score, mode.
+
+Without a daemon the planner works exactly as before. Code: `app/src/services/daemon/`,
+`daemon/core/plan_link.py`; messages: [`docs/protocol.md`](docs/protocol.md).
 
 ## Security: two holes found and closed
 

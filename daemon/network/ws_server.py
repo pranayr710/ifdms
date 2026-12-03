@@ -40,6 +40,7 @@ class IPCServer:
         self.pairing = pairing or auth.Pairing()
         self.extension_ids = (auth.configured_extension_ids()
                               if extension_ids is None else extension_ids)
+        self.app_origins = auth.configured_app_origins()
 
         # Live browser state — written from async thread, read from main loop
         self.browser_state = BrowserState()
@@ -51,6 +52,9 @@ class IPCServer:
         self._cb_exam_toggle     = None
         self._cb_user_action     = None   # ← was missing
         self._cb_reclaim_complete = None  # ← was missing
+        self._cb_plan_update     = None   # DayForge planner: current block
+        self._cb_focus_timer     = None   # DayForge planner: focus timer
+        self._cb_stats_request   = None   # returns the planner stats dict
 
         # Pending sync-blocklist push (filled on connect)
         self._pending_blocklist: list[str] = []
@@ -63,13 +67,16 @@ class IPCServer:
     def on_exam_toggle(self, fn):      self._cb_exam_toggle      = fn
     def on_user_action(self, fn):      self._cb_user_action      = fn    # ← was missing
     def on_reclaim_complete(self, fn): self._cb_reclaim_complete = fn    # ← was missing
+    def on_plan_update(self, fn):      self._cb_plan_update      = fn
+    def on_focus_timer(self, fn):      self._cb_focus_timer      = fn
+    def on_stats_request(self, fn):    self._cb_stats_request    = fn
 
     # ── WebSocket connection handler ──────────────────────────────────────────
 
     async def check_origin(self, path, request_headers):
         """Runs before the upgrade: a web page's Origin gets HTTP 403 and no socket."""
         origin = request_headers.get("Origin")
-        if not auth.origin_allowed(origin, self.extension_ids):
+        if not auth.origin_allowed(origin, self.extension_ids, self.app_origins):
             log.warning(f"[ws] refused connection from origin {origin!r}")
             return http.HTTPStatus.FORBIDDEN, [], b"origin not allowed\n"
         return None
@@ -101,6 +108,11 @@ class IPCServer:
                     checked = protocol.validate(json.loads(raw))
                     if checked is None:
                         log.debug("[ws] dropped a malformed or unknown message")
+                        continue
+                    if checked[0] == "stats_request":
+                        # Answered to the asker only: it is today's history
+                        stats = self._cb_stats_request() if self._cb_stats_request else {}
+                        await websocket.send(json.dumps({"type": "stats", "payload": stats}))
                         continue
                     await self._dispatch({"type": checked[0], "payload": checked[1]})
                 except json.JSONDecodeError:
@@ -170,6 +182,14 @@ class IPCServer:
         elif t == "reclaim_focus" or t == "reclaim_focus_hud":
             # HUD or dashboard asked to reclaim — forward to all clients (extension handles it)
             await self._broadcast_async({"type": "reclaim_focus", "payload": {}})
+
+        elif t == "plan_update":
+            if self._cb_plan_update:
+                self._cb_plan_update(p)
+
+        elif t == "focus_timer":
+            if self._cb_focus_timer:
+                self._cb_focus_timer(p)
 
         elif t == "extension_connected":
             log.warning(f"[ws] extension connected (v{p.get('version','?')})")

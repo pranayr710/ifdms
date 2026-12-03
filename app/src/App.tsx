@@ -3,6 +3,7 @@ import { ensureDatabaseSeeded } from '@/services/storage/seed';
 import { ThemeProvider } from '@/app/providers/ThemeProvider';
 import { ToastProvider } from '@/app/providers/ToastProvider';
 import { FocusProvider } from '@/app/providers/FocusProvider';
+import { DaemonBridge } from '@/app/providers/DaemonBridge';
 import { AppRouter } from '@/app/router/AppRouter';
 import { DayForgeLogo } from '@/components/shared/SharedComponents';
 
@@ -63,6 +64,7 @@ export function App() {
     <ThemeProvider>
       <ToastProvider>
         <FocusProvider>
+          <DaemonBridge />
           <AppRouter />
         </FocusProvider>
       </ToastProvider>

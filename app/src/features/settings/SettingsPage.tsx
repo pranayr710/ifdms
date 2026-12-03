@@ -35,6 +35,7 @@ import { Button } from '@/components/ui/Button';
 import { FieldLabel, Input, Select } from '@/components/ui/FormControls';
 import { Reveal } from '@/components/ui/Primitives';
 import { cn } from '@/lib/utils';
+import { FocusGuardCard } from '@/features/daemon/FocusGuardCard';
 import type { ThemeMode } from '@/types';
 
 const ICON_CHIP =
@@ -325,6 +326,10 @@ export default function SettingsPage() {
           </Button>
         </div>
       </form>
+
+      <Reveal delay={0.12}>
+        <FocusGuardCard />
+      </Reveal>
 
       {/* Data Management */}
       <Reveal delay={0.15}>
