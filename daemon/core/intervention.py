@@ -17,7 +17,7 @@ class InterventionEngine:
         self.current_tier         = 0
         self.distraction_duration = 0.0
         self.grace_ticks          = 0.0
-        self._threshold           = 15.0   # seconds → tier-4; scaled per mode
+        self._threshold           = 120.0  # seconds → tier-4; scaled per mode
         self._dismiss_cooldown    = 0.0    # remaining post-dismiss grace seconds
 
     # ── Configuration ─────────────────────────────────────────────────────────

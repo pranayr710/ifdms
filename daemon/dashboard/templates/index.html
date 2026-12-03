@@ -23,6 +23,7 @@
     <span id="nav-switches" style="color:#555">0 sw/m</span>
     <span class="sep">|</span>
     <span id="nav-pair" style="color:#555" title="Type this code into the browser extension's popup to pair it">pair code ------</span>
+    <button class="btn-add" id="stop-btn" onclick="stopDaemon()" title="Unblock everything and stop the daemon" style="margin-left:12px;padding:4px 12px">Stop DayForge</button>
   </div>
 </nav>
 
@@ -221,7 +222,7 @@
     <div class="card-header"><span>🔒 Your data</span></div>
     <p class="privacy-note">Everything stays on this computer, in the daemon's SQLite file.
       History older than the retention period (30 days unless DAYFORGE_RETENTION_DAYS says
-      otherwise) is deleted automatically. Key presses are counted, never recorded. Page text
+      otherwise) is deleted automatically. Key presses are never watched: only the time since your last input is read. Page text
       is read only on sites you turn summaries on for in the extension, and is sent to a remote
       model only if DAYFORGE_REMOTE_AI=1.</p>
     <button class="btn-add" onclick="deleteAllData()">Delete all my history</button>

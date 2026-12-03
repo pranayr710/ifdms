@@ -7,7 +7,7 @@ stays are part of the design, not an afterthought.
 |---|---|---|
 | Active window title and process name | yes, every 2 s | the daemon's SQLite file on this computer |
 | Active tab URL and title | yes, every 2 s | the same file |
-| Key presses | **counted only** (presses per second, for idle detection). Which key was pressed is never read or stored | not stored at all; only the rate is used |
+| Key presses | **not watched.** The daemon asks Windows only for the time since the last keyboard or mouse input (idle detection). There is no keyboard hook | not stored |
 | Form fields, passwords | never | — |
 | Page text | **off by default**. On only for sites you switch on in the extension popup ("Page summaries on …"), at most 3,000 characters | summarised on this computer (local model via Ollama, or a built-in extractive summary) |
 | Anything, to a remote model | **only if `DAYFORGE_REMOTE_AI=1`** is set. An `ANTHROPIC_API_KEY` alone is not enough | the model provider |

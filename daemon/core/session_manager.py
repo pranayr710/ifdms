@@ -191,11 +191,13 @@ class SessionManager:
     # ── Intervention threshold per mode ──────────────────────────────────────
 
     def get_distraction_threshold(self) -> float:
-        """Seconds of distraction before Hard Block fires."""
+        """Seconds of continuous distraction before the hard block (tier 4).
+        Nudges come at 15%, 35% and 60% of this. It was 5-30 s, so a quick look at
+        a chat or a misread page minimised windows within seconds."""
         return {
-            "Balanced": 15.0,
-            "Deep":      8.0,
-            "Exam":      5.0,
-            "Pomodoro": 10.0,
-            "Light":    30.0
-        }.get(self.mode, 15.0)
+            "Balanced": 120.0,
+            "Deep":      60.0,
+            "Exam":      30.0,
+            "Pomodoro":  90.0,
+            "Light":    300.0
+        }.get(self.mode, 120.0)

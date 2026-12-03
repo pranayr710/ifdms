@@ -11,11 +11,14 @@ This runs on Windows using only ctypes (stdlib) — no extra dependencies.
 """
 
 import ctypes
+import json
 import os
 import threading
 import time
 import psutil
 from typing import Optional
+
+from core.matching import brand_of, has_any_word
 
 _user32   = ctypes.windll.user32
 _kernel32 = ctypes.windll.kernel32
@@ -71,6 +74,17 @@ DISTRACTION_TITLE_KW = [
 ]
 
 
+# Never minimise or close these: the daemon's own console, the HUD, the dashboard.
+_OWN_PROCS = {"python.exe", "pythonw.exe", "py.exe", "conhost.exe", "openconsole.exe",
+              "windowsterminal.exe", "explorer.exe"}
+_OWN_TITLE_KW = ("dayforge",)
+
+
+def _suspended_file() -> str:
+    from network.auth import data_dir
+    return str(data_dir() / "suspended_pids.json")
+
+
 class OSGatekeeper:
     def __init__(self):
         self._exam_watchdog_thread: Optional[threading.Thread] = None
@@ -84,25 +98,49 @@ class OSGatekeeper:
         # Dynamic keywords derived from user's blocklist (e.g. "youtube" from "youtube.com")
         self._blocklist_kw: list[str] = []
 
+        # PIDs this daemon suspended in Exam mode. Kept on disk too, so a crash or
+        # a closed console cannot leave apps frozen: the next start resumes them.
+        self._suspended: set[int] = set()
+        self.resume_leftover_suspended()
+
     def update_blocklist_keywords(self, domains: list):
         """Sync the gatekeeper's keyword list from the active blocklist.
         Called every 60s and at startup so title-based blocking stays current.
         e.g. ["youtube.com", "reddit.com"] → ["youtube", "reddit"]
         """
-        self._blocklist_kw = [d.split('.')[0].lower() for d in domains if d]
+        # brand_of("web.whatsapp.com") == "whatsapp"; names under 4 letters
+        # ("x.com" -> "x") are skipped because they would match almost any title.
+        self._blocklist_kw = sorted({b for b in (brand_of(d) for d in domains if d) if b})
 
     def _effective_title_kw(self) -> list:
         """Merge static distraction keywords with dynamic blocklist keywords."""
         return DISTRACTION_TITLE_KW + [k for k in self._blocklist_kw
                                         if k not in DISTRACTION_TITLE_KW]
 
+    def is_distracting_title(self, title: str) -> bool:
+        """A window title naming a distraction (whole words), and not study content."""
+        return (has_any_word(title, self._effective_title_kw())
+                and not self._is_educational(title))
+
+    def _is_own_window(self, hwnd: int, title: str) -> bool:
+        return (any(k in title.lower() for k in _OWN_TITLE_KW)
+                or self._get_hwnd_proc_name(hwnd) in _OWN_PROCS)
+
+    @staticmethod
+    def _window_title(hwnd: int) -> str:
+        length = _user32.GetWindowTextLengthW(hwnd)
+        if not length:
+            return ""
+        buf = ctypes.create_unicode_buffer(length + 1)
+        _user32.GetWindowTextW(hwnd, buf, length + 1)
+        return buf.value
+
     def _is_educational(self, title: str) -> bool:
         """Return True if the window title indicates educational or study-music content.
         These windows are NEVER blocked, even if the domain is in the blocklist.
         """
-        t = title.lower()
-        return (any(k in t for k in _STUDY_TITLE_KW) or
-                any(k in t for k in _MUSIC_TITLE_KW))
+        return (has_any_word(title, _STUDY_TITLE_KW) or
+                has_any_word(title, _MUSIC_TITLE_KW))
 
     def _get_hwnd_proc_name(self, hwnd: int) -> str:
         """Return the process name for a window handle (lowercase)."""
@@ -120,6 +158,10 @@ class OSGatekeeper:
         _user32.ShowWindow(hwnd, SW_RESTORE)      # un-minimize if needed
         _user32.SetForegroundWindow(hwnd)          # bring to focus
         time.sleep(0.15)                           # wait for focus handoff
+        # Windows often refuses to change the foreground window. Typing Ctrl+W
+        # anyway would close a tab or file in whatever window IS in front.
+        if _user32.GetForegroundWindow() != hwnd:
+            return
         KEYEVENTF_KEYUP = 0x0002
         _user32.keybd_event(0x11, 0, 0, 0)         # Ctrl ↓
         _user32.keybd_event(0x57, 0, 0, 0)         # W ↓
@@ -129,29 +171,29 @@ class OSGatekeeper:
     # ── Tier 4: Hard Block — minimize foreground window ───────────────────────
 
     def hard_block_action(self):
-        """Minimize the currently focused distracting window immediately."""
+        """Minimize the focused window if it is a distraction, and any other
+        visible distraction window. The focused window used to be minimised
+        whatever it was, so a late tick could hide the editor or the console."""
         hwnd = _user32.GetForegroundWindow()
         if hwnd:
-            self._minimised_by_us.append(hwnd)
-            _user32.ShowWindow(hwnd, SW_MINIMIZE)
-            # Also try to minimize any visible window with distraction keywords
-            self._minimize_distraction_windows()
+            title = self._window_title(hwnd)
+            if self.is_distracting_title(title) and not self._is_own_window(hwnd, title):
+                self._minimised_by_us.append(hwnd)
+                _user32.ShowWindow(hwnd, SW_MINIMIZE)
+        self._minimize_distraction_windows()
 
     def _minimize_distraction_windows(self):
         """Minimize all visible windows that match distraction keywords.
         Spares educational YouTube and study music windows.
         Used for automatic (non-user-triggered) enforcement.
         """
-        kw = self._effective_title_kw()
         def _cb(hwnd, _):
-            if _user32.IsWindowVisible(hwnd):
-                length = _user32.GetWindowTextLengthW(hwnd)
-                if length:
-                    buf = ctypes.create_unicode_buffer(length + 1)
-                    _user32.GetWindowTextW(hwnd, buf, length + 1)
-                    title = buf.value
-                    if any(k in title.lower() for k in kw) and not self._is_educational(title):
-                        _user32.ShowWindow(hwnd, SW_MINIMIZE)
+            if _user32.IsWindowVisible(hwnd) and not _user32.IsIconic(hwnd):
+                title = self._window_title(hwnd)
+                if (title and self.is_distracting_title(title)
+                        and not self._is_own_window(hwnd, title)):
+                    self._minimised_by_us.append(hwnd)
+                    _user32.ShowWindow(hwnd, SW_MINIMIZE)
             return True
         EnumCB = ctypes.WINFUNCTYPE(
             ctypes.c_bool, ctypes.POINTER(ctypes.c_int), ctypes.POINTER(ctypes.c_int)
@@ -167,23 +209,15 @@ class OSGatekeeper:
         • Browser window showing distraction → Ctrl+W (closes the active tab only)
         • Non-browser distraction window (games, apps) → WM_CLOSE
         """
-        kw = self._effective_title_kw()
-
         def _cb(hwnd, _):
             if not _user32.IsWindowVisible(hwnd):
                 return True
-            length = _user32.GetWindowTextLengthW(hwnd)
-            if not length:
+            title = self._window_title(hwnd)
+            # Only distraction windows (whole-word match), never study content
+            # or the daemon's own windows
+            if not title or not self.is_distracting_title(title):
                 return True
-            buf = ctypes.create_unicode_buffer(length + 1)
-            _user32.GetWindowTextW(hwnd, buf, length + 1)
-            title = buf.value
-
-            # Skip windows that don't match any distraction keyword
-            if not any(k in title.lower() for k in kw):
-                return True
-            # Always spare educational content and study music
-            if self._is_educational(title):
+            if self._is_own_window(hwnd, title):
                 return True
 
             proc_name = self._get_hwnd_proc_name(hwnd)
@@ -229,12 +263,48 @@ class OSGatekeeper:
 
     def restore_windows(self):
         """Restore windows we minimised (called when user unlocks overlay)."""
-        for hwnd in self._minimised_by_us:
+        for hwnd in dict.fromkeys(self._minimised_by_us):
             try:
-                _user32.ShowWindow(hwnd, SW_RESTORE)
+                if _user32.IsWindow(hwnd):
+                    _user32.ShowWindow(hwnd, SW_RESTORE)
             except Exception:
                 pass
         self._minimised_by_us.clear()
+
+    # ── Suspended processes: always resumed ───────────────────────────────────
+
+    def _save_suspended(self):
+        try:
+            with open(_suspended_file(), "w") as f:
+                json.dump(sorted(self._suspended), f)
+        except OSError:
+            pass
+
+    def resume_all_suspended(self):
+        """Resume every process this daemon suspended. A suspended process looks
+        frozen ("Not responding") until resumed, so this runs when Exam mode ends,
+        on shutdown, and on the next start after a crash."""
+        for pid in list(self._suspended):
+            self.resume_process(pid)
+        self._suspended.clear()
+        self._save_suspended()
+
+    def resume_leftover_suspended(self):
+        try:
+            with open(_suspended_file()) as f:
+                self._suspended = {int(p) for p in json.load(f)}
+        except (OSError, ValueError, TypeError):
+            self._suspended = set()
+        if self._suspended:
+            print(f"  [Gatekeeper] Resuming {len(self._suspended)} app(s) left suspended last time")
+            self.resume_all_suspended()
+
+    def shutdown(self):
+        """Undo everything the gatekeeper did: called when the daemon stops."""
+        self._watchdog_stop.set()
+        self._exam_active = False
+        self.resume_all_suspended()
+        self.restore_windows()
 
     # ── Process suspension (Exam mode / configurable) ─────────────────────────
 
@@ -284,7 +354,8 @@ class OSGatekeeper:
         if self._exam_watchdog_thread and self._exam_watchdog_thread.is_alive():
             self._exam_watchdog_thread.join(timeout=3.0)
         self._exam_active = False
-        print("  [Gatekeeper] Exam watchdog stopped")
+        self.resume_all_suspended()     # these were never resumed before
+        print("  [Gatekeeper] Exam watchdog stopped; suspended apps resumed")
 
     def _watchdog_loop(self):
         blocked = DISTRACTION_PROCESSES | self._custom_blocklist_procs
@@ -293,8 +364,11 @@ class OSGatekeeper:
                 for proc in psutil.process_iter(["name", "pid", "status"]):
                     try:
                         name = proc.info["name"].lower()
-                        if name in blocked and proc.info["status"] != psutil.STATUS_STOPPED:
-                            self.suspend_process(proc.info["pid"])
+                        pid = proc.info["pid"]
+                        if name in blocked and pid not in self._suspended:
+                            if self.suspend_process(pid):
+                                self._suspended.add(pid)
+                                self._save_suspended()
                     except (psutil.NoSuchProcess, psutil.AccessDenied):
                         pass
                 # Also minimize visible distraction windows

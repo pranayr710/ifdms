@@ -140,3 +140,9 @@ Re-broadcast of the extension's `reclaim_complete`, so the HUD can show the coun
 
 ### `page_summary`
 The summary of a page: `summary`, `tags`, `tip`, `source` (which model made it).
+
+### `daemon_stopping`
+Sent once when the daemon shuts down (Stop button, Ctrl+C or closing its window).
+Payload `{}`. The extension removes every blocking and exam rule, and the HUD exits.
+If the daemon dies without sending it, the extension removes the rules after it has
+been unreachable for 60 seconds.

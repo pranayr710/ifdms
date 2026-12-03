@@ -79,6 +79,7 @@ OUTBOUND = (
     "badge_unlocked", "loop_detected", "burnout_warning", "pomodoro_phase",
     "mode_changed", "sync_blocklist", "close_blocked_tabs", "set_exam_mode",
     "reclaim_focus", "reclaim_complete", "request_page_content", "page_summary",
+    "daemon_stopping",
 )
 
 

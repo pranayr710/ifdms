@@ -1,7 +1,13 @@
 """
-OS Monitor — captures active window, process name, idle time, keyboard events.
+OS Monitor — captures active window, process name and idle time.
 Uses Win32 API directly (ctypes) for fast, accurate window/process detection
 instead of iterating all processes on every tick.
+
+Idle time comes from GetLastInputInfo, which Windows keeps anyway. An earlier
+version installed global keyboard and mouse hooks (pynput) to count input; a
+low-level hook makes Windows wait for this Python process on every key press
+and mouse move, so whenever the daemon was busy the whole desktop lagged or
+froze. Nothing here hooks input, and no key is ever seen.
 """
 
 import time
@@ -70,14 +76,23 @@ def get_foreground_hwnd() -> int:
     return _user32.GetForegroundWindow()
 
 
-# ── pynput for real idle / event tracking ─────────────────────────────────────
+# ── Idle time without input hooks ─────────────────────────────────────────────
 
-_PYNPUT_OK = False
-try:
-    from pynput import keyboard as _kb, mouse as _mouse
-    _PYNPUT_OK = True
-except Exception:
-    pass
+class _LASTINPUTINFO(ctypes.Structure):
+    _fields_ = [("cbSize", ctypes.c_uint), ("dwTime", ctypes.c_uint)]
+
+
+_kernel32.GetTickCount.restype = ctypes.c_uint
+
+
+def idle_seconds() -> float:
+    """Seconds since the last keyboard or mouse input anywhere on the desktop."""
+    info = _LASTINPUTINFO()
+    info.cbSize = ctypes.sizeof(info)
+    if not _user32.GetLastInputInfo(ctypes.byref(info)):
+        return 0.0
+    # Both counters wrap after 49.7 days; unsigned subtraction handles that.
+    return ((_kernel32.GetTickCount() - info.dwTime) & 0xFFFFFFFF) / 1000.0
 
 
 # ── pycaw for audio detection ─────────────────────────────────────────────────
@@ -100,29 +115,9 @@ BG_DISTRACT_KW = [
 class OSMonitor:
     def __init__(self, poll_interval: float = 2.0):
         self.poll_interval    = poll_interval
-        self._last_input_time = time.time()
-        self._kb_events       = 0
-        self._mouse_events    = 0
         self._window_titles_cache: list = []
         self._titles_cache_age: float = 0.0
-
-        if _PYNPUT_OK:
-            _kb.Listener(on_press=self._on_key,    daemon=True).start()
-            _mouse.Listener(
-                on_move=self._on_mouse,
-                on_click=self._on_mouse,
-                daemon=True
-            ).start()
-
-    # ── Input listeners ───────────────────────────────────────────────────────
-
-    def _on_key(self, *_):
-        self._last_input_time = time.time()
-        self._kb_events += 1
-
-    def _on_mouse(self, *_):
-        self._last_input_time = time.time()
-        self._mouse_events += 1
+        self._stop = False
 
     # ── Audio detection ───────────────────────────────────────────────────────
 
@@ -154,11 +149,7 @@ class OSMonitor:
     def capture_snapshot(self) -> ActivitySnapshot:
         title, process = _win32_active_window()
 
-        idle_sec        = time.time() - self._last_input_time
-        kb_rate         = self._kb_events / self.poll_interval
-        mouse_rate      = self._mouse_events / self.poll_interval
-        self._kb_events = 0
-        self._mouse_events = 0
+        idle_sec        = idle_seconds()
 
         bg_distract  = self._is_bg_distracting()
         audio_on     = self._browser_audio_playing()
@@ -172,17 +163,26 @@ class OSMonitor:
             window_title   = title,
             process_name   = process,
             browser_url    = None,
-            kb_events_sec  = kb_rate,
-            mouse_delta    = mouse_rate,
+            kb_events_sec  = 0.0,     # input is no longer counted (see module docstring)
+            mouse_delta    = 0.0,
             idle_time_sec  = idle_sec,
             audio_playing  = audio_on,
             bg_distraction = is_bg_distraction,
         )
 
+    def stop(self):
+        self._stop = True
+
     def run(self, callback):
-        idle_mode = "on" if _PYNPUT_OK else "off (install pynput)"
-        print(f"  OS Monitor: poll={self.poll_interval}s | idle={idle_mode} | Win32 window API active")
-        while True:
-            snapshot = self.capture_snapshot()
-            callback(snapshot)
-            time.sleep(self.poll_interval)
+        print(f"  OS Monitor: poll={self.poll_interval}s | idle=GetLastInputInfo | Win32 window API")
+        while not self._stop:
+            started = time.monotonic()
+            try:
+                callback(self.capture_snapshot())
+            except Exception as e:
+                # One bad tick (a window closing mid-read, a locked database) must
+                # not kill the loop and leave blocking half-applied.
+                print(f"  [monitor] tick failed: {e!r}")
+            # Sleep in short steps so Ctrl+C and Stop take effect promptly.
+            while not self._stop and time.monotonic() - started < self.poll_interval:
+                time.sleep(0.1)

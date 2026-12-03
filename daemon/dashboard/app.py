@@ -32,6 +32,7 @@ _session_mgr  = None   # SessionManager
 _achievements = None   # AchievementEngine (live instance from main.py)
 _gatekeeper   = None   # OSGatekeeper — for OS-level reclaim without extension
 _hosts        = None   # HostsBlocker — strict-mode all-browser blocking
+_on_shutdown  = None   # main.py's request_stop(); the Stop button calls it
 _token        = None   # shared secret, same as the WebSocket's
 _pairing      = None   # auth.Pairing — its current code is shown on the dashboard
 _live_state   = {      # Written by main loop
@@ -46,8 +47,11 @@ _live_state   = {      # Written by main loop
 
 
 def inject(db, ai_assistant=None, session_manager=None, achievement_engine=None,
-           gatekeeper=None, hosts_blocker=None, token=None, pairing=None):
+           gatekeeper=None, hosts_blocker=None, token=None, pairing=None,
+           on_shutdown=None):
     global _db, _ai, _session_mgr, _achievements, _gatekeeper, _hosts, _token, _pairing
+    global _on_shutdown
+    _on_shutdown  = on_shutdown
     _token        = token or auth.load_or_create_token()
     _pairing      = pairing
     _db           = db
@@ -92,6 +96,16 @@ def index():
     # The page carries the token for its own API calls. Another site cannot read
     # it: there is no CORS, and a rebinding attempt fails the Host check above.
     return render_template("index.html", token=_token)
+
+
+@app.route("/api/shutdown", methods=["POST"])
+def api_shutdown():
+    """Stop the daemon cleanly: un-block sites and apps, resume paused apps,
+    restore minimised windows, then exit. Token-protected like every API call."""
+    if not _on_shutdown:
+        return jsonify({"error": "shutdown not available"}), 503
+    _on_shutdown("dashboard")
+    return jsonify({"stopping": True})
 
 
 @app.route("/api/pairing_code")

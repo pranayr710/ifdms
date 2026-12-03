@@ -86,7 +86,9 @@ class WsSignalBridge(QObject):
 # ── Hard-block overlay ─────────────────────────────────────────────────────────
 
 class BlockOverlay(QWidget):
-    """Full-screen overlay shown at tier 4. User must type commitment to dismiss."""
+    """Focus-lock card shown at tier 4. It used to cover the whole screen, stay on
+    top and accept nothing but a typed phrase, which felt like a frozen PC. It is
+    now a centred card: type the phrase, click Unlock, or press Esc."""
 
     def __init__(self):
         super().__init__()
@@ -117,7 +119,7 @@ class BlockOverlay(QWidget):
         self.sub.setStyleSheet("color:#aaa;font-size:17px;background:transparent;")
         self.sub.setAlignment(Qt.AlignmentFlag.AlignCenter)
 
-        self.hint = QLabel("Type  \"I choose to focus\"  then press Enter or click Unlock")
+        self.hint = QLabel("Type  \"I choose to focus\"  and press Enter  ·  Esc to close")
         self.hint.setStyleSheet("color:#555;font-size:12px;background:transparent;")
         self.hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
 
@@ -150,9 +152,17 @@ class BlockOverlay(QWidget):
 
     def paintEvent(self, event):
         p = QPainter(self)
-        p.setBrush(QColor(10, 10, 20, 250))
-        p.setPen(Qt.PenStyle.NoPen)
-        p.drawRect(self.rect())
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.setBrush(QColor(10, 10, 20, 240))
+        p.setPen(QColor("#E74C3C"))
+        p.drawRoundedRect(self.rect().adjusted(1, 1, -1, -1), 14, 14)
+
+    def keyPressEvent(self, event):
+        if event.key() == Qt.Key.Key_Escape:
+            self.input_box.setText("focus")     # Esc always lets you out
+            self.check_unlock()
+        else:
+            super().keyPressEvent(event)
 
     def trigger(self, message: str):
         """Show overlay. No-op during post-dismiss cooldown."""
@@ -160,11 +170,12 @@ class BlockOverlay(QWidget):
             return
         self.sub.setText(message)
         self.input_box.clear()
-        # Cover the full primary screen
-        screen: QRect = QApplication.primaryScreen().geometry()
-        self.setGeometry(screen)
+        # A card in the middle of the primary screen, not a full-screen wall
+        screen: QRect = QApplication.primaryScreen().availableGeometry()
+        w, h = 620, 330
+        self.setGeometry(screen.x() + (screen.width() - w) // 2,
+                         screen.y() + (screen.height() - h) // 2, w, h)
         self.showNormal()
-        self.showFullScreen()
         self.raise_()
         self.activateWindow()
         self.input_box.setFocus()
@@ -618,6 +629,12 @@ class IFDMS_HUD(QWidget):
                 self.window_label.setText(f"⚠ {msg}")
                 self.window_label.setStyleSheet(self._WINDOW_STYLE_WARN)
                 self._warn_clear_timer.start(8_000)
+
+        elif t == "daemon_stopping":
+            # The daemon is shutting down: close the HUD with it instead of
+            # leaving a window that reconnects forever.
+            self.block_overlay.hide()
+            QApplication.quit()
 
         elif t == "pomodoro_phase":
             # ── FIX: start live countdown from the Pomodoro phase message ─────

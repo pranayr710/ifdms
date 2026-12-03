@@ -1,4 +1,7 @@
 import re
+import time
+
+from core.matching import has_any_word, has_word, host_in, host_of
 from core.models import ActivitySnapshot, BrowserState
 
 # Compiled once at import time — used in YouTube NLP path
@@ -99,7 +102,7 @@ class ConceptRules:
     # Sites that get NEUTRAL (research/search) rather than DISTRACTION
     NEUTRAL_SITES = frozenset({
         "google.com", "bing.com", "duckduckgo.com", "yahoo.com",
-        "ecosia.org", "startpage.com", "brave.search", "perplexity.ai",
+        "ecosia.org", "startpage.com", "search.brave.com", "perplexity.ai",
         "claude.ai", "bard.google.com", "gemini.google.com",
         "xkcd.com", "news.ycombinator.com", "lobste.rs",
     })
@@ -121,6 +124,49 @@ class ConceptRules:
     })
 
 
+# ── Added rules (see core/matching.py for why matching is by word / host) ────
+
+# Programs that are coding or terminal work whatever their window title says.
+CODING_PROCESSES = frozenset({
+    "code.exe", "code - insiders.exe", "cursor.exe", "windsurf.exe", "zed.exe",
+    "idea64.exe", "pycharm64.exe", "webstorm64.exe", "clion64.exe", "goland64.exe",
+    "rider64.exe", "phpstorm64.exe", "datagrip64.exe", "studio64.exe", "devenv.exe",
+    "eclipse.exe", "sublime_text.exe", "notepad++.exe", "atom.exe",
+    "windowsterminal.exe", "wt.exe", "cmd.exe", "powershell.exe", "pwsh.exe",
+    "mintty.exe", "git-bash.exe", "bash.exe", "wsl.exe", "vim.exe", "nvim.exe", "emacs.exe",
+})
+
+# Editor/terminal names as whole words in a non-browser window title.
+CODING_TITLE_WORDS = frozenset({
+    "visual studio code", "visual studio", "intellij idea", "pycharm", "webstorm",
+    "android studio", "eclipse ide", "sublime text", "neovim", "jupyterlab",
+    "windows powershell", "command prompt", "git bash",
+})
+
+# Learning and coding sites by the name they put in the page title, so they are
+# recognised even when the extension is not connected and there is no URL
+# (a Coursera reading is titled "Reading: ... | Coursera").
+STUDY_TITLE_SITES = frozenset({
+    "coursera", "udemy", "edx", "khan academy", "nptel", "swayam", "leetcode",
+    "geeksforgeeks", "stack overflow", "github", "gitlab", "w3schools", "mdn web docs",
+    "codechef", "codeforces", "hackerrank", "hackerearth", "atcoder", "kaggle",
+    "colaboratory", "google colab", "jupyter", "overleaf", "notion", "wikipedia",
+    "programiz", "javatpoint", "tutorialspoint", "freecodecamp", "codecademy",
+    "datacamp", "pluralsight", "linkedin learning", "brilliant", "scaler",
+    "unacademy", "neetcode", "takeuforward", "interviewbit", "exercism",
+    "the odin project", "cs50", "mit opencourseware", "google docs", "google scholar",
+    "arxiv", "researchgate", "devdocs", "python.org documentation",
+})
+
+# Idle limits: without input for this long, the user has drifted away...
+IDLE_DRIFT_SEC = 120
+# ...unless they are reading or watching study material, which needs no input.
+READING_IDLE_SEC = 15 * 60
+WATCHING_IDLE_SEC = 2 * 60 * 60
+# Browser state older than this is ignored (the extension disconnected).
+BROWSER_STATE_MAX_AGE_SEC = 10
+
+
 class IntentClassifier:
     def __init__(self):
         self._extra_distraction: set = set()
@@ -135,91 +181,110 @@ class IntentClassifier:
         """Treat user-blocked domains as DISTRACTION immediately, not just on next navigation."""
         self._blocked_domains = set(blocked_domains)
 
+    def is_blocked_url(self, url: str) -> bool:
+        return host_in(host_of(url), self._blocked_domains)
+
     def classify(self, snapshot: ActivitySnapshot,
                  browser: BrowserState = None) -> str:
-        # ── URL resolution ────────────────────────────────────────────────────
-        # Only trust browser.url when the browser is actually the foreground app.
-        # If VS Code / Terminal is active, browser.url is stale (last visited tab)
-        # and must not override the window-title-based classification.
+        process = (snapshot.process_name or "").lower()
+        title_lower = (snapshot.window_title or "").lower()
+        browser_is_foreground = process in _BROWSER_PROCS
+
+        # The extension's URL, only while the browser is in front and the
+        # extension has reported recently. Otherwise classify by title alone.
         url = ""
-        browser_is_foreground = snapshot.process_name.lower() in _BROWSER_PROCS
         if browser_is_foreground:
-            if browser and browser.url:
+            fresh = browser and browser.url and (
+                time.time() - (browser.last_updated or 0) <= BROWSER_STATE_MAX_AGE_SEC)
+            if fresh:
                 url = browser.url.lower()
             elif snapshot.browser_url:
-                url = (snapshot.browser_url or "").lower()
+                url = snapshot.browser_url.lower()
+        host = host_of(url)
 
-        title_lower = snapshot.window_title.lower()
-
-        # ── Idle / drift ──────────────────────────────────────────────────────
-        if snapshot.idle_time_sec > 120:
-            return "DRIFT"
-
-        # ── Exam mode ─────────────────────────────────────────────────────────
         if browser and browser.exam_mode:
-            return self._classify_exam_mode(url, title_lower)
+            return self._classify_exam_mode(host, title_lower, process)
 
-        # ── Native coding apps (checked before URL rules) ─────────────────────
-        if any(app in title_lower for app in ConceptRules.DEEP_FOCUS_APPS):
+        label = self._classify_active(process, title_lower, host, browser_is_foreground,
+                                      snapshot.bg_distraction)
+
+        # ── Idle ──────────────────────────────────────────────────────────────
+        # Reading an article or watching a lecture involves no typing. Study
+        # content keeps its label for 15 minutes of no input (2 hours if audio is
+        # playing); anything else drifts after 2 minutes.
+        idle = snapshot.idle_time_sec
+        if idle > IDLE_DRIFT_SEC:
+            if label in ("DEEP_FOCUS", "STUDY"):
+                limit = WATCHING_IDLE_SEC if snapshot.audio_playing else READING_IDLE_SEC
+                if idle <= limit:
+                    return label
+            return "DRIFT"
+        return label
+
+    def _classify_active(self, process: str, title_lower: str, host: str,
+                         browser_is_foreground: bool, bg_distraction: bool) -> str:
+        # ── Coding tools: by program, not by words like "code" in a title ─────
+        if process in CODING_PROCESSES:
             return "DEEP_FOCUS"
-        if any(kw in title_lower for kw in ("code", "debug", "compile", "git", "terminal")):
+        if not browser_is_foreground and has_any_word(title_lower, CODING_TITLE_WORDS):
             return "DEEP_FOCUS"
 
-        # ── YouTube content analysis — MUST run before blocklist ──────────────
-        # Reason: youtube.com may be in the user's blocklist, but educational
-        # videos and study music should never be penalised regardless.
-        # The blocklist only applies to clearly non-educational YouTube.
-        if "youtube.com" in url or "youtube" in title_lower:
-            # Music check FIRST — "lofi beats to study" contains "study" which
-            # would match STUDY_KEYWORDS; music wins so score stays at 0 not +1.
-            if any(mk in title_lower for mk in ConceptRules.MUSIC_KEYWORDS):
-                return "NEUTRAL"  # focus/study music — no penalty, no bonus
+        # ── YouTube: judged by the video title, before the blocklist ──────────
+        # youtube.com may be blocklisted, but lectures and study music are not
+        # distractions.
+        if host_in(host, ("youtube.com", "youtu.be")) or has_word(title_lower, "youtube"):
+            if has_any_word(title_lower, ConceptRules.MUSIC_KEYWORDS):
+                return "NEUTRAL"
             words = set(_WORD_RE.findall(title_lower))
             if ConceptRules.STUDY_KEYWORDS & words:
                 return "STUDY"
-            if any(ph in title_lower for ph in ConceptRules.STUDY_PHRASES):
+            if has_any_word(title_lower, ConceptRules.STUDY_PHRASES):
                 return "STUDY"
-            # Non-educational YouTube → DISTRACTION (blocklist or default)
             return "DISTRACTION"
 
-        # ── User blocklist (non-YouTube domains) ──────────────────────────────
-        if url and any(d in url for d in self._blocked_domains):
+        # ── The user's blocklist ──────────────────────────────────────────────
+        if host and host_in(host, self._blocked_domains):
             return "DISTRACTION"
 
-        # ── Adaptive learned rules ────────────────────────────────────────────
-        if any(d in url for d in self._extra_distraction):
+        # ── Known sites by URL ────────────────────────────────────────────────
+        if host and host_in(host, ConceptRules.DISTRACTION_SITES):
             return "DISTRACTION"
-        if any(f in url for f in self._extra_focus):
+        if host and host_in(host, ConceptRules.STUDY_SITES):
             return "DEEP_FOCUS"
 
-        # ── URL-based distraction ─────────────────────────────────────────────
-        if any(d in url for d in ConceptRules.DISTRACTION_SITES):
+        # ── Known sites by title (no URL, e.g. extension not paired) ──────────
+        if has_any_word(title_lower, ConceptRules.DISTRACTION_TITLE_KW):
             return "DISTRACTION"
-
-        # ── Title-based distraction (catches social apps without URL) ─────────
-        if any(d in title_lower for d in ConceptRules.DISTRACTION_TITLE_KW):
-            return "DISTRACTION"
-
-        # ── Known study / work sites ──────────────────────────────────────────
-        if any(s in url for s in ConceptRules.STUDY_SITES):
+        if browser_is_foreground and has_any_word(title_lower, STUDY_TITLE_SITES):
             return "DEEP_FOCUS"
 
-        # ── Search engines / generic browsing → NEUTRAL ───────────────────────
-        if any(s in url for s in ConceptRules.NEUTRAL_SITES):
+        # ── What the user's own history says about this site ─────────────────
+        if host and host_in(host, self._extra_distraction):
+            return "DISTRACTION"
+        if host and host_in(host, self._extra_focus):
+            return "DEEP_FOCUS"
+
+        # ── Study pages on other sites: by the words in the title ─────────────
+        # Two study words, or one study phrase. One word is not enough outside
+        # YouTube: "build", "guide" or "project" appear on shopping and news pages.
+        if browser_is_foreground:
+            words = set(_WORD_RE.findall(title_lower))
+            if len(ConceptRules.STUDY_KEYWORDS & words) >= 2 or \
+                    has_any_word(title_lower, ConceptRules.STUDY_PHRASES):
+                return "STUDY"
+
+        if host and host_in(host, ConceptRules.NEUTRAL_SITES):
             return "NEUTRAL"
 
-        # ── Background distraction — only penalise native-app context ─────────
-        # browser URL is not set (non-browser foreground), so a visible
-        # distracting background window is a soft focus drift.
-        if snapshot.bg_distraction and not url:
+        # A distracting window visible behind a non-browser app: soft drift.
+        if bg_distraction and not browser_is_foreground:
             return "DRIFT"
-
         return "NEUTRAL"
 
-    def _classify_exam_mode(self, url: str, title: str) -> str:
+    def _classify_exam_mode(self, host: str, title: str, process: str) -> str:
         """Exam mode: only whitelisted educational content counts as focus."""
-        if any(s in url for s in ConceptRules.EXAM_FOCUS_SITES):
+        if host and host_in(host, ConceptRules.EXAM_FOCUS_SITES):
             return "DEEP_FOCUS"
-        if any(app in title for app in ConceptRules.DEEP_FOCUS_APPS):
+        if process in CODING_PROCESSES:
             return "DEEP_FOCUS"
         return "NEUTRAL"

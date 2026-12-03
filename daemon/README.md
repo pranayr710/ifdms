@@ -22,7 +22,7 @@ It started as IFDMS, the first project in this repository; its history is kept h
 
 | Part | What it does |
 |---|---|
-| `core/monitor.py` | Active window title and process, idle time, key presses per second (counted, never recorded) |
+| `core/monitor.py` | Active window title and process, and seconds since the last input (no keyboard or mouse hook) |
 | `core/classifier.py` | Labels activity `DEEP_FOCUS` / `STUDY` / `NEUTRAL` / `DRIFT` / `DISTRACTION` with keyword and phrase rules over window and tab titles, plus per-domain history |
 | `core/scoring.py`, `intervention.py` | A 0–1000 focus score and escalating nudges |
 | `core/procrastination.py` | Loops: returning to the same distraction again and again |
@@ -32,7 +32,7 @@ It started as IFDMS, the first project in this repository; its history is kept h
 | `dashboard/` | Flask dashboard and REST API |
 | `data/db_manager.py` | SQLite storage, retention and deletion |
 
-The monitor and gatekeeper use Windows APIs (`pygetwindow`, `pycaw`); the WebSocket,
+The monitor and gatekeeper use Windows APIs (`ctypes`, `pycaw`); the WebSocket,
 dashboard, classifier and storage are cross-platform and are what the tests cover.
 
 ## Run
@@ -46,6 +46,19 @@ python main.py            # or ../scripts/start-daemon.sh, or ..\scripts\start-d
 It prints the dashboard address (`http://127.0.0.1:5000`) and a pairing code. Load the
 extension from `../extension/` (`chrome://extensions` → Developer mode → Load unpacked),
 open its popup and type the code. The dashboard always shows the current code.
+
+**Stop** with Ctrl+C, by closing the daemon's window, or with **Stop DayForge** on the
+dashboard. Each one unblocks sites (hosts file and extension rules), resumes apps that
+Exam mode paused, restores minimised windows and closes the HUD. If the daemon crashes
+instead, the extension lifts its rules after a minute and the next start resumes any
+paused apps.
+
+The floating HUD is optional: `python ui_app.py` or `..\scripts\start-hud.bat`.
+
+**How strict it is.** Nudges come at 15%, 35% and 60% of a per-mode limit of continuous
+distraction, and the hard block (minimise the distracting window, HUD card) at 100%:
+Light 5 min, Balanced 2 min, Pomodoro 90 s, Deep 60 s, Exam 30 s. Only windows whose
+title names a distraction are minimised, never your editor, terminal or DayForge itself.
 
 | Variable | Default | |
 |---|---|---|

@@ -52,7 +52,7 @@ Now:
 ## Privacy by default
 
 Page text is never read unless you turn summaries on for that site; key presses are
-counted, never recorded; nothing goes to a remote model unless you set
+never watched (there is no keyboard hook); nothing goes to a remote model unless you set
 `DAYFORGE_REMOTE_AI=1`; history is deleted after 30 days; and the dashboard has a
 **Delete all my history** button that also rewrites the database file. Full table:
 [`docs/privacy.md`](docs/privacy.md).

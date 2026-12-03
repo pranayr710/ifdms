@@ -64,6 +64,48 @@ function setPairState(state) {
   chrome.runtime.sendMessage({ type: "pair_state", payload: { state } }).catch(() => {});
 }
 
+// ── Fail open when the daemon is gone ────────────────────────────────────────
+// Blocking rules live in Chrome, not in the daemon, so they used to outlive it:
+// after the daemon stopped or crashed, blocked sites (and, in Exam mode, the
+// whole web) stayed blocked. Now they are removed when the daemon says it is
+// stopping, and also after it has been unreachable for a minute. An alarm is
+// used because the service worker itself may be shut down in between.
+
+const DAEMON_GONE_ALARM = "dayforge-daemon-gone";
+
+async function liftAllBlocking() {
+  examMode = false;
+  blocklist.clear();
+  try {
+    const existing = await chrome.declarativeNetRequest.getDynamicRules();
+    if (existing.length) {
+      await chrome.declarativeNetRequest.updateDynamicRules({
+        removeRuleIds: existing.map(r => r.id), addRules: [] });
+    }
+  } catch {}
+  if (grayscaleActive) toggleGrayscale(false);
+}
+
+function armDaemonGoneAlarm() {
+  chrome.alarms.get(DAEMON_GONE_ALARM, a => {
+    if (!a) chrome.alarms.create(DAEMON_GONE_ALARM, { delayInMinutes: 1 });
+  });
+}
+
+chrome.alarms.onAlarm.addListener(a => {
+  if (a.name === DAEMON_GONE_ALARM && !wsReady) liftAllBlocking();
+});
+
+armDaemonGoneAlarm();     // a fresh service worker is not connected yet either
+
+function hostMatches(url, domain) {
+  let host;
+  try { host = new URL(url).hostname.toLowerCase().replace(/^www\./, ""); }
+  catch { return false; }
+  const d = domain.toLowerCase().replace(/^www\./, "");
+  return host === d || host.endsWith("." + d);
+}
+
 function scheduleReconnect() {
   clearTimeout(reconnectTimer);
   reconnectTimer = setTimeout(connectWS, 3000);
@@ -96,6 +138,7 @@ async function connectWS() {
         pendingPairCode = null;
       }
       wsReady = true;
+      chrome.alarms.clear(DAEMON_GONE_ALARM);
       setPairState("paired");
       send({ type: "extension_connected", payload: { version: "2.1" } });
       startPolling();
@@ -106,6 +149,7 @@ async function connectWS() {
   sock.onclose = (e) => {
     if (sock !== ws) return;       // an older socket we already replaced
     wsReady = false;
+    armDaemonGoneAlarm();
     if (e.code === CLOSE_AUTH_FAILED) {
       // A wrong code, or a token the daemon no longer knows: retrying cannot help.
       if (pendingPairCode) {
@@ -148,6 +192,7 @@ function startPolling() {
 function handleBackendMsg({ type, payload }) {
   switch (type) {
     case "block_command":    applyBlockRule(payload.domain, payload.action); break;
+    case "daemon_stopping":  liftAllBlocking();                               break;
     case "sync_blocklist":   rebuildBlockRules(payload.domains || []);       break;
     case "set_exam_mode":    setExamMode(payload.enabled, payload.whitelist); break;
     case "nudge":
@@ -165,7 +210,7 @@ function handleBackendMsg({ type, payload }) {
       chrome.tabs.query({}).then(tabs => {
         for (const tab of tabs) {
           const url = (tab.url || "").toLowerCase();
-          if (domains.some(d => url.includes(d))) {
+          if (domains.some(d => hostMatches(url, d))) {
             chrome.tabs.remove(tab.id).catch(() => {});
           }
         }
@@ -300,7 +345,8 @@ async function rebuildBlockRules(domains) {
       for (const tab of allTabs) {
         const url = (tab.url || "").toLowerCase();
         if (!url.startsWith("http")) continue;   // skip chrome:// newtab etc.
-        if (domains.some(d => url.includes(d))) {
+        // Whole hostnames: "x.com" must not close a dropbox.com tab
+        if (domains.some(d => hostMatches(url, d))) {
           chrome.tabs.remove(tab.id).catch(() => {});
         }
       }
@@ -396,9 +442,9 @@ async function reclaimFocus(force = false) {
   const tabs = await chrome.tabs.query({}).catch(() => []);
   const toClose = tabs.filter(t => {
     const url = (t.url || "").toLowerCase();
-    if (!DISTRACT_HOSTS.some(h => url.includes(h))) return false;
+    if (!DISTRACT_HOSTS.some(h => hostMatches(url, h))) return false;
     // Only spare educational tabs for automatic (non-forced) reclaim
-    if (!force && url.includes("youtube.com") && _isStudyTab(t)) return false;
+    if (!force && hostMatches(url, "youtube.com") && _isStudyTab(t)) return false;
     return true;
   });
 

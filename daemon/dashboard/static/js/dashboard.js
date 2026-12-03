@@ -655,6 +655,19 @@ async function deleteAllData() {
   init();
 }
 
+// ── Stop the daemon ──────────────────────────────────────────────────────────
+
+async function stopDaemon() {
+  if (!confirm("Stop DayForge? Blocked sites and apps are unblocked and hidden windows restored.")) return;
+  try {
+    await fetch(`${API}/shutdown`, { method: "POST" });
+    document.body.innerHTML = "<p style='font-family:sans-serif;padding:40px;color:#aaa'>" +
+      "DayForge stopped. Sites and apps are unblocked. You can close this tab.</p>";
+  } catch {
+    toast("Could not reach the daemon: it may already be stopped");
+  }
+}
+
 // ── Extension pairing code ───────────────────────────────────────────────────
 
 async function loadPairingCode() {

@@ -96,3 +96,15 @@ def test_delete_all_needs_explicit_confirmation(client):
     r = client.post("/api/data/delete_all", json={"confirm": "delete"}, headers=GOOD)
     assert r.get_json() == {"ok": True, "rows_deleted": 42}
     assert client.db.deleted == 1
+
+
+def test_stop_button_needs_the_token_and_calls_shutdown():
+    calls = []
+    dash.inject(FakeDB(), token=TOKEN, pairing=Pairing(), on_shutdown=calls.append)
+    dash.app.config["TESTING"] = True
+    with dash.app.test_client() as c:
+        assert c.post("/api/shutdown").status_code == 401
+        assert calls == []
+        r = c.post("/api/shutdown", headers=GOOD)
+        assert r.status_code == 200 and r.get_json() == {"stopping": True}
+        assert calls == ["dashboard"]

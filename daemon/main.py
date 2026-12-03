@@ -1,5 +1,8 @@
+import atexit
 import os
+import signal
 import sys
+import threading
 import time
 from datetime import datetime
 
@@ -74,7 +77,73 @@ _streak_notified = set()
 _last_block_enforce = 0.0
 
 # Inject into Flask dashboard
-dash_inject(db, ai, session_mgr, achievements, gatekeeper, hosts, token=token, pairing=pairing)
+intervention.set_threshold(session_mgr.get_distraction_threshold())   # mode saved last time
+
+# ── Clean stop ────────────────────────────────────────────────────────────────
+# Stopping used to work only with Ctrl+C. Closing the console window, a crash or
+# the HUD left sites blocked (hosts file, extension rules), Exam-mode apps
+# suspended (they look frozen) and windows minimised. shutdown() undoes all of it
+# and runs once, whichever way the daemon stops.
+
+_stop_requested = threading.Event()
+_shutdown_done  = threading.Event()
+monitor: "OSMonitor | None" = None
+
+
+def request_stop(reason: str = ""):
+    """Ask the main loop to stop; the cleanup runs on the main thread."""
+    if not _stop_requested.is_set():
+        print(f"\n  Stopping ({reason or 'requested'})...")
+    _stop_requested.set()
+    if monitor:
+        monitor.stop()
+
+
+def shutdown():
+    if _shutdown_done.is_set():
+        return
+    _shutdown_done.set()
+    for step in (
+        lambda: ipc.broadcast_sync({"type": "daemon_stopping", "payload": {}}),
+        gatekeeper.shutdown,                 # resume suspended apps, restore windows
+        hosts.clear,                         # never leave stale hosts-file entries
+        lambda: db.close_session(session_id, scorer.score),
+    ):
+        try:
+            step()
+        except Exception as e:               # keep undoing the rest
+            print(f"  [shutdown] {e}")
+    time.sleep(0.3)                          # let daemon_stopping reach the extension
+    print("DayForge daemon stopped. Sites and apps are unblocked.")
+
+
+atexit.register(shutdown)
+
+
+def _install_stop_handlers():
+    signal.signal(signal.SIGINT, lambda *_: request_stop("Ctrl+C"))
+    if hasattr(signal, "SIGBREAK"):
+        signal.signal(signal.SIGBREAK, lambda *_: request_stop("Ctrl+Break"))
+    if os.name == "nt":
+        # Closing the console window, logging off or shutting down: Windows gives
+        # the process about 5 seconds, so clean up right here in the handler.
+        import ctypes
+        HandlerRoutine = ctypes.WINFUNCTYPE(ctypes.c_int, ctypes.c_uint)
+
+        def _on_console_event(event):
+            if event in (2, 5, 6):           # CLOSE, LOGOFF, SHUTDOWN
+                request_stop("window closed")
+                shutdown()
+                return 1
+            return 0                         # Ctrl+C / Ctrl+Break: the signal handlers
+
+        global _console_handler              # keep a reference or ctypes frees it
+        _console_handler = HandlerRoutine(_on_console_event)
+        ctypes.windll.kernel32.SetConsoleCtrlHandler(_console_handler, True)
+
+
+dash_inject(db, ai, session_mgr, achievements, gatekeeper, hosts, token=token, pairing=pairing,
+            on_shutdown=request_stop)
 
 # Seed the WS server's pending-blocklist so the extension gets it on every
 # (re)connect — without this, a browser restart left the blocklist empty.
@@ -142,11 +211,19 @@ def on_page_content(payload: dict):
     text  = payload.get("text", "")
     if not text:
         return
-    result = ai.summarize(url, title, text)
-    db.insert_page_summary(url, title, result["summary"],
-                           result.get("tags", []), result.get("tip", ""),
-                           result.get("source", "extractive"))
-    ipc.broadcast_sync({"type": "page_summary", "payload": result})
+
+    # Summarising can take seconds (a model call). This callback runs on the
+    # WebSocket thread, so doing it inline stalled every other message.
+    def _work():
+        try:
+            result = ai.summarize(url, title, text)
+            db.insert_page_summary(url, title, result["summary"],
+                                   result.get("tags", []), result.get("tip", ""),
+                                   result.get("source", "extractive"))
+            ipc.broadcast_sync({"type": "page_summary", "payload": result})
+        except Exception as e:
+            print(f"  [summary] {e}")
+    threading.Thread(target=_work, daemon=True, name="ifdms-summary").start()
 
 
 def on_mode_change(mode: str, payload: dict = None):
@@ -267,15 +344,14 @@ def handle_snapshot(snapshot):
     if (label == "DISTRACTION" and
             classifier._blocked_domains and
             (_now - _last_block_enforce) >= 10.0):
-        title_l = snapshot.window_title.lower()
         proc_l  = snapshot.process_name.lower()
-        # Match blocklist domain name against browser window title
-        # e.g. "youtube.com" → check if "youtube" appears in title
         _BROWSER_PROCS_SET = {"chrome.exe","msedge.exe","brave.exe","firefox.exe","opera.exe"}
         if proc_l in _BROWSER_PROCS_SET:
+            # Whole hostnames and whole words: "x.com" no longer matches
+            # dropbox.com, and its title keyword is no longer the letter "x".
             blocked_in_view = (
-                (browser.url and any(d in browser.url.lower() for d in classifier._blocked_domains)) or
-                any(d.split('.')[0] in title_l for d in classifier._blocked_domains)
+                classifier.is_blocked_url(browser.url) or
+                gatekeeper.is_distracting_title(snapshot.window_title)
             )
             if blocked_in_view:
                 _last_block_enforce = _now
@@ -428,12 +504,15 @@ if __name__ == "__main__":
     print(f"  AI Backend ->  {ai.status_report()}")
     print(f"  Badges     ->  {len(achievements._unlocked)} already unlocked")
     print(f"  Strict Mode->  {'available (admin)' if hosts.available else 'run as Administrator to block ALL browsers'}")
+
+    print("  Stop       ->  Ctrl+C, close this window, or Stop on the dashboard")
     print("=" * 60)
 
     monitor = OSMonitor(poll_interval=2.0)
+    _install_stop_handlers()
     try:
         monitor.run(callback=handle_snapshot)
     except KeyboardInterrupt:
-        hosts.clear()   # never leave stale entries in the hosts file
-        db.close_session(session_id, scorer.score)
-        print("\nDayForge daemon stopped.")
+        pass
+    finally:
+        shutdown()
