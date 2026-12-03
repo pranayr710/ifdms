@@ -65,6 +65,15 @@ last_label       = "NEUTRAL"
 _tick_count      = 0
 _burnout_info    = {"burnout_risk": "low", "reason": ""}   # persists between ticks
 _prev_tier       = 0                                        # track tier transitions
+_last_hard_block = -999                                     # tick when step 4 last acted
+
+
+def _site_name(title: str) -> str:
+    """'Funny cats - YouTube - Google Chrome' -> 'YouTube'."""
+    parts = [p.strip() for p in (title or "").replace("|", " - ").split(" - ") if p.strip()]
+    browsers = {"google chrome", "microsoft edge", "brave", "mozilla firefox", "opera"}
+    parts = [p for p in parts if p.lower() not in browsers]
+    return (parts[-1] if parts else "this window")[:40]
 
 # Browser state from extension
 _context_switches = 0
@@ -363,20 +372,38 @@ def handle_snapshot(snapshot):
                                 tag="block_enforce", duration=4)
                 print(f"  [Gatekeeper] Minimized blocked window: {snapshot.window_title[:50]}")
 
-    # ── OS-level enforcement — only act on TIER TRANSITIONS, not every tick ──
-    tier_changed = (tier != _prev_tier)
-    if tier_changed:
-        if tier >= 4:
-            gatekeeper.hard_block_action()   # minimize foreground + distraction windows
+    # ── The intervention ladder ───────────────────────────────────────────────
+    # 1 notify -> 2 reminder -> 3 warning with a countdown -> 4 close the tab.
+    # Each step is a Windows notification and a line in this console, so it
+    # works without the HUD or the extension. While the distraction stays in
+    # front, step 4 repeats every 30 s: reopening the tab gets it closed again.
+    global _last_hard_block
+    site = _site_name(snapshot.window_title)
+    if tier != _prev_tier and 1 <= tier <= 3:
+        left = intervention.seconds_until_block()
+        text = {
+            1: (f"Distraction: {site}", "This is not your work. Switch back."),
+            2: (f"Reminder: still on {site}", f"The tab will be closed in {left} s."),
+            3: (f"Last warning: {site}", f"Closing it in {left} s unless you switch."),
+        }[tier]
+        notifier.notify(*text, tag=f"tier{tier}", duration=6, urgent=tier == 3, cooldown=10)
+    if tier >= 4 and (tier != _prev_tier or _tick_count - _last_hard_block >= 15):   # 30 s
+        _last_hard_block = _tick_count
+        done = gatekeeper.close_foreground_distraction()
+        if done == "closed_tab":
+            notifier.notify(f"Closed {site}", "Back to work. It will be closed again if you reopen it.",
+                            tag="hard_block", duration=8, urgent=True, cooldown=0)
+        elif done == "minimised":
+            notifier.notify(f"Minimised {site}", "Back to work.",
+                            tag="hard_block", duration=8, urgent=True, cooldown=0)
+        else:
             notifier.hard_block(msg)
-        elif tier == 1 and _prev_tier == 0:
-            notifier.nudge(snapshot.window_title[:40])
-        # Broadcast tier change to HUD/extension
-        if tier >= 1:
-            ipc.broadcast_sync({
-                "type": "trigger_intervention",
-                "payload": {"tier": tier, "message": msg or "Distraction limit reached."}
-            })
+        print(f"  [Block] {done or 'nothing to close'}: {snapshot.window_title[:60]}")
+    if tier != _prev_tier and tier >= 1:
+        ipc.broadcast_sync({            # HUD and extension, when they are running
+            "type": "trigger_intervention",
+            "payload": {"tier": tier, "message": msg or "Distraction limit reached."}
+        })
     _prev_tier = tier
 
     # ── Burnout check (every 3 min) — cache result between checks ────────────
@@ -434,7 +461,8 @@ def handle_snapshot(snapshot):
 
     # ── Console ───────────────────────────────────────────────────────────────
     sw_rate = proc_detector.get_context_switch_rate(60)
-    print(f"[{_tick_count*2}s] [{label}] Score:{score:.0f} | "
+    step = f" | step {tier}/4" if tier else ""
+    print(f"[{_tick_count*2}s] [{label}] Score:{score:.0f}{step} | "
           f"Streak:{streak_min}m | Switches:{sw_rate:.1f}/m | "
           f"Tabs:{_tab_count} | {snapshot.window_title[:45]}")
 

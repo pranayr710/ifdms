@@ -6,7 +6,7 @@ Tiers:
   1 — ambient nudge  (soft badge/toast)
   2 — soft prompt    (tooltip + window label warning)
   3 — firm warning   (HUD turns red, extension grayscale)
-  4 — hard block     (full-screen overlay, window minimized)
+  4 — hard block     (distracting tab closed or app minimised; repeats every 30 s)
 """
 
 _DISMISS_GRACE_SEC = 60.0   # after dismissing, keep tier ≤ 1 for this long
@@ -41,9 +41,11 @@ class InterventionEngine:
         if label != "DISTRACTION":
             self.grace_ticks += duration_sec
             if self.grace_ticks >= 6.0:
+                # Back to work for 6 s: start the ladder from the bottom next time.
+                # The tier used to stay at 4 until DEEP_FOCUS/STUDY, so a return to
+                # the distraction from a neutral page skipped every warning.
                 self.distraction_duration = 0.0
-                if label in ("DEEP_FOCUS", "STUDY"):
-                    self.current_tier = 0
+                self.current_tier = 0
             return self.current_tier, ""
 
         # In distraction — reset grace window
@@ -69,6 +71,9 @@ class InterventionEngine:
             return 1, "Ambient nudge — distraction detected."
 
         return 0, ""
+
+    def seconds_until_block(self) -> int:
+        return max(0, int(self._threshold - self.distraction_duration))
 
     # ── Dismiss (user acknowledges overlay) ──────────────────────────────────
 

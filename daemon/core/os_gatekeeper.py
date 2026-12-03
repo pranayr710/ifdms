@@ -78,6 +78,8 @@ DISTRACTION_TITLE_KW = [
 _OWN_PROCS = {"python.exe", "pythonw.exe", "py.exe", "conhost.exe", "openconsole.exe",
               "windowsterminal.exe", "explorer.exe"}
 _OWN_TITLE_KW = ("dayforge",)
+_BROWSER_PROCS = {"chrome.exe", "msedge.exe", "brave.exe", "firefox.exe", "opera.exe",
+                  "vivaldi.exe", "chromium.exe"}
 
 
 def _suspended_file() -> str:
@@ -168,7 +170,31 @@ class OSGatekeeper:
         _user32.keybd_event(0x57, 0, KEYEVENTF_KEYUP, 0)   # W ↑
         _user32.keybd_event(0x11, 0, KEYEVENTF_KEYUP, 0)   # Ctrl ↑
 
-    # ── Tier 4: Hard Block — minimize foreground window ───────────────────────
+    # ── Tier 4: Hard Block — close the distracting tab ───────────────────────
+
+    def close_foreground_distraction(self) -> str:
+        """Close the distraction the user is looking at. A browser loses only its
+        active tab (Ctrl+W); any other app is minimised. Returns what was done:
+        "closed_tab", "minimised" or "" (the window in front is not a distraction)."""
+        hwnd = _user32.GetForegroundWindow()
+        if not hwnd:
+            return ""
+        title = self._window_title(hwnd)
+        if not self.is_distracting_title(title) or self._is_own_window(hwnd, title):
+            return ""
+        if self._get_hwnd_proc_name(hwnd) in _BROWSER_PROCS:
+            KEYEVENTF_KEYUP = 0x0002
+            if _user32.GetForegroundWindow() != hwnd:
+                return ""
+            _user32.keybd_event(0x11, 0, 0, 0)                  # Ctrl down
+            _user32.keybd_event(0x57, 0, 0, 0)                  # W down
+            _user32.keybd_event(0x57, 0, KEYEVENTF_KEYUP, 0)
+            _user32.keybd_event(0x11, 0, KEYEVENTF_KEYUP, 0)
+            return "closed_tab"
+        self._minimised_by_us.append(hwnd)
+        _user32.ShowWindow(hwnd, SW_MINIMIZE)
+        return "minimised"
+
 
     def hard_block_action(self):
         """Minimize the focused window if it is a distraction, and any other

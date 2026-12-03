@@ -55,10 +55,20 @@ paused apps.
 
 The floating HUD is optional: `python ui_app.py` or `..\scripts\start-hud.bat`.
 
-**How strict it is.** Nudges come at 15%, 35% and 60% of a per-mode limit of continuous
-distraction, and the hard block (minimise the distracting window, HUD card) at 100%:
-Light 5 min, Balanced 2 min, Pomodoro 90 s, Deep 60 s, Exam 30 s. Only windows whose
-title names a distraction are minimised, never your editor, terminal or DayForge itself.
+**What happens when you drift.** Each step is a Windows notification and a line in
+the console (`>> NOTIFY ...`, `step n/4`), so it works without the HUD or the extension:
+
+| Step | Balanced | |
+|---|---|---|
+| 1 | 18 s | "Distraction: YouTube. Switch back." |
+| 2 | 42 s | Reminder, with the seconds left before the tab is closed |
+| 3 | 72 s | Last warning, with a countdown |
+| 4 | 120 s | The distracting **tab is closed** (Ctrl+W on that window only; another app is minimised). Repeats every 30 s while it stays in front |
+
+The 120 s is per mode: Light 5 min, Balanced 2 min, Pomodoro 90 s, Deep 60 s, Exam 30 s;
+steps 1-3 come at 15%, 35% and 60% of it. Six seconds back at work resets the ladder.
+Only a window whose title names a distraction is touched, never your editor, terminal
+or DayForge itself.
 
 | Variable | Default | |
 |---|---|---|

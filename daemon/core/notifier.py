@@ -1,8 +1,14 @@
 """
-Windows OS-level desktop notifications for IFDMS interventions.
-Uses plyer (cross-platform) with fallback to win10toast on Windows.
+Desktop notifications for DayForge interventions.
+
+On Windows a native toast is shown through PowerShell's WinRT API, which ships
+with Windows 10 and 11. plyer, used before, often failed silently there, so the
+user saw nothing. plyer and win10toast remain the fallback. Every notification
+is also printed to the daemon's console, so the log shows what was shown.
 """
 
+import os
+import subprocess
 import threading
 import sys
 
@@ -23,6 +29,36 @@ if not _PLYER_OK and sys.platform == "win32":
         pass
 
 
+# The title and message travel in environment variables, never inside the script
+# text: window titles are arbitrary text and must not become PowerShell code.
+_TOAST_PS = r"""
+[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] > $null
+[Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime] > $null
+$x = [Windows.UI.Notifications.ToastNotificationManager]::GetTemplateContent([Windows.UI.Notifications.ToastTemplateType]::ToastText02)
+$t = $x.GetElementsByTagName('text')
+$t.Item(0).AppendChild($x.CreateTextNode($env:DF_TITLE)) > $null
+$t.Item(1).AppendChild($x.CreateTextNode($env:DF_MSG)) > $null
+if ($env:DF_URGENT -eq '1') { $x.DocumentElement.SetAttribute('scenario', 'reminder') }
+$n = [Windows.UI.Notifications.ToastNotification]::new($x)
+$app = '{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\WindowsPowerShell\v1.0\powershell.exe'
+[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier($app).Show($n)
+"""
+
+
+def _windows_toast(title: str, message: str, urgent: bool) -> bool:
+    env = dict(os.environ, DF_TITLE=title[:120], DF_MSG=message[:240],
+               DF_URGENT="1" if urgent else "0")
+    try:
+        r = subprocess.run(
+            ["powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+             "-Command", _TOAST_PS],
+            env=env, capture_output=True, timeout=15,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        return r.returncode == 0
+    except Exception:
+        return False
+
+
 class Notifier:
     def __init__(self):
         self._toast = None
@@ -35,12 +71,14 @@ class Notifier:
         self._cooldown = 60.0  # don't spam same message within 60s
 
     def notify(self, title: str, message: str, tag: str = "general",
-               duration: int = 5, urgent: bool = False):
+               duration: int = 5, urgent: bool = False, cooldown: float | None = None):
         import time
         now = time.time()
-        if now - self._last_notif_time.get(tag, 0) < self._cooldown:
+        wait = self._cooldown if cooldown is None else cooldown
+        if now - self._last_notif_time.get(tag, 0) < wait:
             return
         self._last_notif_time[tag] = now
+        print(f"  >> NOTIFY  {title}: {message}")
 
         threading.Thread(
             target=self._send, args=(title, message, duration, urgent),
@@ -48,6 +86,8 @@ class Notifier:
         ).start()
 
     def _send(self, title: str, message: str, duration: int, urgent: bool):
+        if sys.platform == "win32" and _windows_toast(f"DayForge: {title}", message, urgent):
+            return
         try:
             if _PLYER_OK:
                 _plyer_notif.notify(
