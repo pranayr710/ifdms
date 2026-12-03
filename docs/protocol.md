@@ -97,7 +97,9 @@ Sent after `welcome`. Optional `version` (≤ 32 characters). The daemon answers
 From the DayForge planner, every minute and whenever the plan changes: the block
 planned right now (`block_id`, `title`, `category`, `end_time` as `HH:mm`) and the
 next one (`next_title`, `next_start`), and `auto_mode` (false: measure only, never
-change the mode). Empty `title` means free time. The daemon picks
+change the mode), and the rules for this kind of block: `block_sites` and `allow_sites`
+(comma-separated domains; blocked ones join the blocklist, allowed ones count as work).
+Empty `title` means free time. The daemon picks
 its mode from the category (see `daemon/core/plan_link.py`) and measures focus per block.
 
 ### `focus_timer`

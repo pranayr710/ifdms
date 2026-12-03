@@ -15,6 +15,7 @@
 const WS_URL = 'ws://127.0.0.1:8765';
 const TOKEN_KEY = 'dayforge.daemon.token.v1';
 const AUTO_MODE_KEY = 'dayforge.daemon.autoMode.v1';
+const RULES_KEY = 'dayforge.daemon.rules.v1';
 const CLOSE_AUTH_FAILED = 4001;
 const STATS_EVERY_MS = 60_000;
 
@@ -42,6 +43,71 @@ export interface DaemonBlockStats {
   distraction_min: number;
 }
 
+// ── Per-block site rules ───────────────────────────────────────────────────
+// Planner categories grouped into three kinds of block; each kind has its own
+// extra blocked sites and sites that count as work (e.g. YouTube in classes).
+
+export type RuleGroup = 'deep' | 'class' | 'break';
+
+export const RULE_GROUPS: { id: RuleGroup; label: string; categories: string[] }[] = [
+  { id: 'deep', label: 'Deep work blocks (DSA, projects, placement, career, labs)',
+    categories: ['dsa', 'project', 'placement', 'career', 'awareness', 'lab'] },
+  { id: 'class', label: 'Classes (class, mentoring, CIR)', categories: ['class', 'mentoring', 'cir'] },
+  { id: 'break', label: 'Breaks and routine', categories: ['break', 'routine', 'personal'] },
+];
+
+export function groupOf(category: string): RuleGroup | null {
+  return RULE_GROUPS.find((g) => g.categories.includes(category))?.id ?? null;
+}
+
+export type BlockRules = Record<RuleGroup, { block: string[]; allow: string[] }>;
+
+const EMPTY_RULES: BlockRules = {
+  deep: { block: [], allow: [] },
+  class: { block: [], allow: [] },
+  break: { block: [], allow: [] },
+};
+
+export function normaliseDomain(raw: string): string | null {
+  const host = raw.trim().toLowerCase().replace(/^[a-z]+:\/\//, '').split('/')[0] ?? '';
+  const d = host.replace(/^www\./, '');
+  return /^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(d) ? d : null;
+}
+
+function loadRules(): BlockRules {
+  try {
+    const parsed = JSON.parse(readStorage(RULES_KEY) ?? 'null') as Partial<BlockRules> | null;
+    const out = structuredClone(EMPTY_RULES);
+    for (const g of RULE_GROUPS) {
+      const r = parsed?.[g.id];
+      if (r) {
+        out[g.id].block = (r.block ?? []).filter((x) => typeof x === 'string');
+        out[g.id].allow = (r.allow ?? []).filter((x) => typeof x === 'string');
+      }
+    }
+    return out;
+  } catch {
+    return structuredClone(EMPTY_RULES);
+  }
+}
+
+export interface WeeklyReport {
+  days: { date: string; focus_min: number; neutral_min: number; distraction_min: number }[];
+  categories: { category: string; label: string; focus_min: number; neutral_min: number;
+    distraction_min: number; focus_pct: number }[];
+  focus_min: number;
+  distraction_min: number;
+  focus_pct: number;
+  best_hours: { hour: number; focus_pct: number; minutes: number }[];
+  worst_hours: { hour: number; focus_pct: number; minutes: number }[];
+}
+
+export interface CoachSuggestion {
+  kind: 'block_site' | 'weak_block' | 'time_of_day' | 'best_hours';
+  text: string;
+  action?: { type: 'block_site'; category: string; domain: string };
+}
+
 export interface DaemonStats {
   date: string;
   focus_min: number;
@@ -52,6 +118,8 @@ export interface DaemonStats {
   top_distractions: { title: string; minutes: number }[];
   score?: number;
   mode?: string;
+  week?: WeeklyReport;
+  coach?: CoachSuggestion[];
 }
 
 export interface PlanPayload {
@@ -62,6 +130,8 @@ export interface PlanPayload {
   next_title: string;
   next_start: string;
   auto_mode?: boolean;
+  block_sites?: string;
+  allow_sites?: string;
 }
 
 export interface TimerPayload {
@@ -77,6 +147,7 @@ export interface DaemonState {
   modeReason: string | null;
   live: DaemonLive | null;
   stats: DaemonStats | null;
+  rules: BlockRules;
 }
 
 function readStorage(key: string): string | null {
@@ -114,6 +185,7 @@ class DaemonLink {
     modeReason: null,
     live: null,
     stats: null,
+    rules: loadRules(),
   };
 
   constructor() {
@@ -155,6 +227,23 @@ class DaemonLink {
     writeStorage(AUTO_MODE_KEY, on ? '1' : '0');
     this.set({ autoMode: on });
     if (this.lastPlan) this.sendPlan(this.lastPlan);
+  }
+
+  setRules(rules: BlockRules) {
+    writeStorage(RULES_KEY, JSON.stringify(rules));
+    this.set({ rules });
+    if (this.lastPlan) this.sendPlan(this.lastPlan);
+  }
+
+  /** Add one site to one kind of block's rules (used by the coach's "Block it"). */
+  addRule(group: RuleGroup, kind: 'block' | 'allow', domain: string) {
+    const d = normaliseDomain(domain);
+    if (!d) return;
+    const rules = structuredClone(this.state.rules);
+    const other = kind === 'block' ? 'allow' : 'block';
+    rules[group][other] = rules[group][other].filter((x) => x !== d);
+    if (!rules[group][kind].includes(d)) rules[group][kind].push(d);
+    this.setRules(rules);
   }
 
   private connect() {
@@ -273,7 +362,14 @@ class DaemonLink {
   // ── What the planner sends ───────────────────────────────────────────────
   sendPlan(plan: PlanPayload) {
     this.lastPlan = plan;
-    this.send('plan_update', { ...plan, auto_mode: this.state.autoMode });
+    const group = groupOf(plan.category);
+    const r = group ? this.state.rules[group] : null;
+    this.send('plan_update', {
+      ...plan,
+      auto_mode: this.state.autoMode,
+      block_sites: r ? r.block.join(',') : '',
+      allow_sites: r ? r.allow.join(',') : '',
+    });
   }
 
   sendTimer(timer: TimerPayload) {

@@ -38,6 +38,18 @@ Pair the planner once (Settings → Focus guard, with the code from
   at that moment, so Analytics shows how much of each block was really focused, neutral or
   distracted, by hour, and what pulled you away. Measured, not self-reported.
 - **Live status** in the planner's header: focused or distracted, score, mode.
+- **Site rules by block** (Settings): extra sites blocked during deep-work blocks, sites that
+  count as work in classes (YouTube lectures), and so on, applied only while that block is on.
+- **Start-focus prompt.** When a deep-work block begins and no timer runs, the planner offers to
+  start one for it (and, if allowed, sends a browser notification when it is in the background).
+- **End-of-block review.** When a block ends the daemon notifies "DSA practice ended: 72%
+  focused"; Analytics suggests done / partial / wasted for each finished block from the
+  measured share (60% / 25% thresholds) and logs the focused minutes in one click.
+- **Weekly report:** focused and distracted minutes per day and per kind of block, and the
+  best and hardest hours of the day.
+- **Coach** (`daemon/core/coach.py`): suggestions backed by the numbers, only with enough
+  data: a site eating a kind of block (with a one-click "Block it" rule), a block that keeps
+  failing and the hours that would suit it, a block that works at one time and not another.
 
 Without a daemon the planner works exactly as before. Code: `app/src/services/daemon/`,
 `daemon/core/plan_link.py`; messages: [`docs/protocol.md`](docs/protocol.md).

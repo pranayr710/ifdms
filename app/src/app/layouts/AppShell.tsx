@@ -29,6 +29,7 @@ import { AuroraBackdrop, DayForgeLogo } from '@/components/shared/SharedComponen
 import { Button } from '@/components/ui/Button';
 import { FocusModal } from '@/features/focus/FocusModal';
 import { DaemonChip } from '@/features/daemon/DaemonChip';
+import { BlockStartPrompt } from '@/features/daemon/BlockStartPrompt';
 import { cn } from '@/lib/utils';
 
 const DESKTOP_NAV = [
@@ -345,6 +346,7 @@ export function AppShell() {
         </header>
 
         <main className="flex-1 w-full max-w-[1440px] mx-auto px-4 pt-5 pb-32 sm:px-6 sm:pt-7 lg:pb-12">
+          <BlockStartPrompt />
           <motion.div
             key={location.pathname}
             initial={reduced ? { opacity: 1 } : { opacity: 0, y: 14 }}

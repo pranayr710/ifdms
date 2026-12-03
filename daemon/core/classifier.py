@@ -1,7 +1,7 @@
 import re
 import time
 
-from core.matching import has_any_word, has_word, host_in, host_of
+from core.matching import brand_of, has_any_word, has_word, host_in, host_of
 from core.models import ActivitySnapshot, BrowserState
 
 # Compiled once at import time — used in YouTube NLP path
@@ -172,6 +172,7 @@ class IntentClassifier:
         self._extra_distraction: set = set()
         self._extra_focus: set = set()
         self._blocked_domains: set = set()   # explicitly user-blocked domains
+        self._allowed: tuple = ()             # work sites for the planned block
 
     def update_adaptive_rules(self, distraction_domains: set, focus_domains: set):
         self._extra_distraction = distraction_domains
@@ -180,6 +181,11 @@ class IntentClassifier:
     def update_blocklist(self, blocked_domains: list):
         """Treat user-blocked domains as DISTRACTION immediately, not just on next navigation."""
         self._blocked_domains = set(blocked_domains)
+
+    def set_allowed(self, domains) -> None:
+        """Sites that count as work during the current planned block
+        (e.g. youtube.com in a lecture block), whatever the other rules say."""
+        self._allowed = tuple(domains)
 
     def is_blocked_url(self, url: str) -> bool:
         return host_in(host_of(url), self._blocked_domains)
@@ -228,6 +234,13 @@ class IntentClassifier:
             return "DEEP_FOCUS"
         if not browser_is_foreground and has_any_word(title_lower, CODING_TITLE_WORDS):
             return "DEEP_FOCUS"
+
+        # ── Allowed for this planned block (DayForge per-block rules) ─────────
+        if self._allowed and (
+                (host and host_in(host, self._allowed)) or
+                (browser_is_foreground and has_any_word(
+                    title_lower, [b for b in map(brand_of, self._allowed) if b]))):
+            return "STUDY"
 
         # ── YouTube: judged by the video title, before the blocklist ──────────
         # youtube.com may be blocklisted, but lectures and study music are not

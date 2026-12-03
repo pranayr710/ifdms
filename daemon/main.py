@@ -24,6 +24,8 @@ from core.notifier import Notifier
 from core.procrastination import ProcrastinationDetector
 from core.os_gatekeeper import OSGatekeeper
 from core.plan_link import PlanLink
+from core.coach import KNOWN_SITES
+from core.matching import brand_of, has_any_word, has_word, host_of
 from core.net_blocker import HostsBlocker
 from dashboard.app import inject as dash_inject, run_in_thread as dash_run, update_live_state
 
@@ -67,6 +69,18 @@ _tick_count      = 0
 _burnout_info    = {"burnout_risk": "low", "reason": ""}   # persists between ticks
 _prev_tier       = 0                                        # track tier transitions
 _last_hard_block = -999                                     # tick when step 4 last acted
+
+
+def _site_key(browser, title: str) -> str:
+    """Where distracted time went: the tab's host, else a site named in the title."""
+    if browser and browser.url and time.time() - (browser.last_updated or 0) <= 10:
+        host = host_of(browser.url)
+        if host:
+            return host
+    for name, domain in KNOWN_SITES.items():
+        if has_word(title, name):
+            return domain
+    return _site_name(title).lower()
 
 
 def _site_name(title: str) -> str:
@@ -159,6 +173,9 @@ dash_inject(db, ai, session_mgr, achievements, gatekeeper, hosts, token=token, p
 # (re)connect — without this, a browser restart left the blocklist empty.
 ipc.set_pending_blocklist(db.get_active_blocklist_domains())
 
+# The DayForge planner's view of "now" (see core/plan_link.py)
+plan = PlanLink()
+
 # Blocked apps cache — refreshed by sync_blocking_rules() every 60 s
 _blocked_apps: set = set()
 
@@ -185,7 +202,12 @@ def sync_blocking_rules():
     """Recompute the effective blocklist (manual + scheduled) and push it to
     every enforcement layer: extension, classifier, gatekeeper, hosts file."""
     global _blocked_apps
-    effective = sorted(set(db.get_active_blocklist_domains()) | set(_scheduled_domains_now()))
+    # Manual + scheduled + this planned block's own rules, minus what the block allows
+    plan_blocked, plan_allowed = plan.rules()
+    effective = sorted((set(db.get_active_blocklist_domains()) | set(_scheduled_domains_now())
+                        | set(plan_blocked)) - set(plan_allowed))
+    classifier.set_allowed(plan_allowed)
+    gatekeeper.set_allowed(plan_allowed)
     ipc.broadcast_sync({"type": "sync_blocklist", "payload": {"domains": effective}})
     classifier.update_blocklist(effective)
     gatekeeper.update_blocklist_keywords(effective)
@@ -273,9 +295,6 @@ def on_user_action(payload: dict):
 
 # ── DayForge planner link ─────────────────────────────────────────────────────
 
-plan = PlanLink()
-
-
 def apply_plan_mode():
     """Switch to the mode the plan asks for (see core/plan_link.py)."""
     wanted = plan.desired_mode(session_mgr.mode)
@@ -290,8 +309,27 @@ def apply_plan_mode():
 
 
 def on_plan_update(payload: dict):
-    plan.update_plan(payload)
+    rules_before = plan.rules()
+    ended = plan.update_plan(payload)
+    if plan.rules() != rules_before:
+        sync_blocking_rules()            # the new block's own blocked/allowed sites
+    if ended:
+        _block_ended(ended)
     apply_plan_mode()
+
+
+def _block_ended(block):
+    """A planned block just ended: tell the user how it really went."""
+    s = db.get_block_summary(block.title)
+    total = s["focus_min"] + s["neutral_min"] + s["distraction_min"]
+    if total < 5:
+        return
+    pct = round(100 * s["focus_min"] / total)
+    verdict = "well done" if pct >= 60 else "partly focused" if pct >= 25 else "mostly lost"
+    print(f"  [Plan] {block.title} ended: {pct}% focused ({s['focus_min']:.0f} of {total:.0f} min)")
+    notifier.notify(f"{block.title} ended: {pct}% focused",
+                    f"{s['focus_min']:.0f} of {total:.0f} min focused, {verdict}. "
+                    "Review it in DayForge.", tag="block_end", duration=8, cooldown=0)
 
 
 def on_focus_timer(payload: dict):
@@ -344,8 +382,10 @@ def handle_snapshot(snapshot):
     apply_plan_mode()
     if plan.plan.updated_at or plan.timer.updated_at:
         title, category = plan.attribution()
+        bucket = plan.bucket(label)
+        site = _site_key(browser, snapshot.window_title) if bucket == "distraction" else ""
         try:
-            db.add_plan_focus(title, category, plan.bucket(label), 2.0)
+            db.add_plan_focus(title, category, bucket, 2.0, site=site)
         except Exception as e:
             print(f"  [Plan] {e}")
     tier,  msg   = intervention.evaluate(label, 2.0)
@@ -410,7 +450,8 @@ def handle_snapshot(snapshot):
             # dropbox.com, and its title keyword is no longer the letter "x".
             blocked_in_view = (
                 classifier.is_blocked_url(browser.url) or
-                gatekeeper.is_distracting_title(snapshot.window_title)
+                has_any_word(snapshot.window_title,
+                             [b for b in map(brand_of, classifier._blocked_domains) if b])
             )
             if blocked_in_view:
                 _last_block_enforce = _now

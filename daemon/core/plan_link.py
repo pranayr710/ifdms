@@ -36,6 +36,18 @@ UNPLANNED = "Unplanned"
 FOCUS_LABELS = ("DEEP_FOCUS", "STUDY")
 
 
+def _sites(raw: str) -> tuple:
+    """'youtube.com, www.Reddit.com' -> ('youtube.com', 'reddit.com')"""
+    out = []
+    for s in (raw or "").split(","):
+        s = s.strip().lower()
+        s = s.split("://", 1)[-1].split("/", 1)[0]
+        s = s[4:] if s.startswith("www.") else s
+        if s and "." in s and s not in out:
+            out.append(s)
+    return tuple(out[:50])
+
+
 @dataclass
 class Plan:
     block_id: str = ""
@@ -44,6 +56,8 @@ class Plan:
     end_time: str = ""            # "18:30", for messages
     next_title: str = ""
     next_start: str = ""
+    block_sites: tuple = ()       # extra sites blocked during this block
+    allow_sites: tuple = ()       # sites that count as work during this block
     updated_at: float = 0.0
 
 
@@ -65,16 +79,31 @@ class PlanLink:
 
     # ── Input from the app ────────────────────────────────────────────────────
 
-    def update_plan(self, p: dict):
+    def update_plan(self, p: dict) -> Plan | None:
+        """Store the plan. Returns the block that just ended, if a block with a
+        title was replaced by a different one (for the end-of-block summary)."""
         block_id = p.get("block_id", "")
+        ended = None
         if block_id != self.plan.block_id:
             self._override_block = None        # a new block ends a manual choice
+            if self.plan.title and self.plan_fresh():
+                ended = self.plan
         if "auto_mode" in p:
             self.enabled = bool(p["auto_mode"])
         self.plan = Plan(block_id=block_id, title=p.get("title", ""),
                          category=p.get("category", ""), end_time=p.get("end_time", ""),
                          next_title=p.get("next_title", ""), next_start=p.get("next_start", ""),
+                         block_sites=_sites(p.get("block_sites", "")),
+                         allow_sites=_sites(p.get("allow_sites", "")),
                          updated_at=self.clock())
+        return ended
+
+    def rules(self) -> tuple[tuple, tuple]:
+        """(blocked, allowed) sites for the block in progress; nothing once stale."""
+        block = self.current_block()
+        if not block:
+            return (), ()
+        return block.block_sites, block.allow_sites
 
     def update_timer(self, p: dict):
         self.timer = Timer(state=p.get("state", "stopped"), title=p.get("title", ""),

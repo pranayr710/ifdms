@@ -42,6 +42,7 @@ import {
 } from '@/components/ui/Primitives';
 import { cn } from '@/lib/utils';
 import { MeasuredFocusCard } from '@/features/daemon/MeasuredFocusCard';
+import { GuardInsights } from '@/features/daemon/GuardInsights';
 
 type AnalyticsPeriod = 'weekly' | 'monthly' | 'long_term';
 
@@ -235,6 +236,10 @@ export default function AnalyticsPage() {
 
       <Reveal delay={0.06}>
         <MeasuredFocusCard />
+      </Reveal>
+
+      <Reveal delay={0.07}>
+        <GuardInsights />
       </Reveal>
 
       {period === 'weekly' && (

@@ -99,6 +99,7 @@ class OSGatekeeper:
 
         # Dynamic keywords derived from user's blocklist (e.g. "youtube" from "youtube.com")
         self._blocklist_kw: list[str] = []
+        self._allowed_kw: list[str] = []     # brands allowed during the planned block
 
         # PIDs this daemon suspended in Exam mode. Kept on disk too, so a crash or
         # a closed console cannot leave apps frozen: the next start resumes them.
@@ -119,8 +120,14 @@ class OSGatekeeper:
         return DISTRACTION_TITLE_KW + [k for k in self._blocklist_kw
                                         if k not in DISTRACTION_TITLE_KW]
 
+    def set_allowed(self, domains) -> None:
+        self._allowed_kw = [b for b in (brand_of(d) for d in domains) if b]
+
     def is_distracting_title(self, title: str) -> bool:
-        """A window title naming a distraction (whole words), and not study content."""
+        """A window title naming a distraction (whole words), and not study content
+        or a site allowed for the planned block."""
+        if self._allowed_kw and has_any_word(title, self._allowed_kw):
+            return False
         return (has_any_word(title, self._effective_title_kw())
                 and not self._is_educational(title))
 

@@ -36,6 +36,7 @@ import { FieldLabel, Input, Select } from '@/components/ui/FormControls';
 import { Reveal } from '@/components/ui/Primitives';
 import { cn } from '@/lib/utils';
 import { FocusGuardCard } from '@/features/daemon/FocusGuardCard';
+import { BlockRulesCard } from '@/features/daemon/BlockRulesCard';
 import type { ThemeMode } from '@/types';
 
 const ICON_CHIP =
@@ -329,6 +330,10 @@ export default function SettingsPage() {
 
       <Reveal delay={0.12}>
         <FocusGuardCard />
+      </Reveal>
+
+      <Reveal delay={0.13}>
+        <BlockRulesCard />
       </Reveal>
 
       {/* Data Management */}

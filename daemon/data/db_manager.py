@@ -159,16 +159,28 @@ class DBManager:
                     created_at DATETIME DEFAULT CURRENT_TIMESTAMP
                 );
 
-                -- Seconds spent focused / neutral / distracted per planned
-                -- DayForge block (or "Unplanned"), per day.
-                CREATE TABLE IF NOT EXISTS plan_focus (
+                -- Seconds focused / neutral / distracted per planned DayForge
+                -- block (or "Unplanned"), per day and local hour.
+                DROP TABLE IF EXISTS plan_focus;
+                CREATE TABLE IF NOT EXISTS plan_focus_hourly (
                     date TEXT NOT NULL,
+                    hour INTEGER NOT NULL,
                     title TEXT NOT NULL,
                     category TEXT DEFAULT '',
                     focus_sec REAL DEFAULT 0,
                     neutral_sec REAL DEFAULT 0,
                     distraction_sec REAL DEFAULT 0,
-                    PRIMARY KEY (date, title)
+                    PRIMARY KEY (date, hour, title)
+                );
+
+                -- Which site took distracted time from which planned block.
+                CREATE TABLE IF NOT EXISTS plan_distractions (
+                    date TEXT NOT NULL,
+                    title TEXT NOT NULL,
+                    category TEXT DEFAULT '',
+                    site TEXT NOT NULL,
+                    seconds REAL DEFAULT 0,
+                    PRIMARY KEY (date, title, site)
                 );
 
                 CREATE TABLE IF NOT EXISTS block_schedules (
@@ -497,29 +509,73 @@ class DBManager:
     # ── DayForge planner link ─────────────────────────────────────────────────
 
     def add_plan_focus(self, title: str, category: str, bucket: str, seconds: float,
-                       day: str | None = None):
+                       site: str = "", now: datetime | None = None):
+        """Book `seconds` of activity against a planned block; a distracted second
+        also records which site it went to."""
+        now = now or datetime.now()
+        day, hour = now.date().isoformat(), now.hour
         col = {"focus": "focus_sec", "neutral": "neutral_sec",
                "distraction": "distraction_sec"}[bucket]
+        title, category = title[:200], category[:32]
         with self._conn() as conn:
             conn.execute(f"""
-                INSERT INTO plan_focus (date, title, category, {col}) VALUES (?, ?, ?, ?)
-                ON CONFLICT(date, title) DO UPDATE SET {col} = {col} + excluded.{col},
-                                                       category = excluded.category
-            """, (day or date.today().isoformat(), title[:200], category[:32], seconds))
+                INSERT INTO plan_focus_hourly (date, hour, title, category, {col})
+                VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(date, hour, title) DO UPDATE
+                SET {col} = {col} + excluded.{col}, category = excluded.category
+            """, (day, hour, title, category, seconds))
+            if bucket == "distraction" and site:
+                conn.execute("""
+                    INSERT INTO plan_distractions (date, title, category, site, seconds)
+                    VALUES (?, ?, ?, ?, ?)
+                    ON CONFLICT(date, title, site) DO UPDATE SET seconds = seconds + excluded.seconds
+                """, (day, title, category, site[:100], seconds))
+
+    def get_block_summary(self, title: str, day: str | None = None) -> dict:
+        """Measured minutes for one planned block today."""
+        day = day or date.today().isoformat()
+        with self._conn() as conn:
+            r = conn.execute("""
+                SELECT COALESCE(SUM(focus_sec), 0) f, COALESCE(SUM(neutral_sec), 0) n,
+                       COALESCE(SUM(distraction_sec), 0) d
+                FROM plan_focus_hourly WHERE date = ? AND title = ?
+            """, (day, title)).fetchone()
+        return {"focus_min": round(r["f"] / 60, 1), "neutral_min": round(r["n"] / 60, 1),
+                "distraction_min": round(r["d"] / 60, 1)}
+
+    def plan_rows(self, days: int, today: str | None = None) -> list:
+        """plan_focus_hourly rows of the last `days` days (including today)."""
+        today = today or date.today().isoformat()
+        with self._conn() as conn:
+            return [dict(r) for r in conn.execute("""
+                SELECT * FROM plan_focus_hourly
+                WHERE date > DATE(?, ?) AND date <= ?
+            """, (today, f"-{days} days", today))]
+
+    def plan_distraction_rows(self, days: int, today: str | None = None) -> list:
+        today = today or date.today().isoformat()
+        with self._conn() as conn:
+            return [dict(r) for r in conn.execute("""
+                SELECT category, site, SUM(seconds) AS seconds FROM plan_distractions
+                WHERE date > DATE(?, ?) AND date <= ?
+                GROUP BY category, site
+            """, (today, f"-{days} days", today))]
 
     def get_planner_stats(self, day: str | None = None) -> dict:
-        """What the planner shows: measured focus for the day, per planned block,
-        per hour, and the windows that distracted most. Days and hours are local
-        time (SQLite stores CURRENT_TIMESTAMP in UTC)."""
+        """What the planner shows: measured focus for the day per planned block,
+        per hour and what distracted most; a 7-day report; and coach suggestions.
+        Days and hours are local time (SQLite stores CURRENT_TIMESTAMP in UTC)."""
+        from core.coach import suggestions, weekly_report
         day = day or date.today().isoformat()
         with self._conn() as conn:
             blocks = [dict(r) for r in conn.execute("""
-                SELECT title, category,
-                       ROUND(focus_sec / 60.0, 1)       AS focus_min,
-                       ROUND(neutral_sec / 60.0, 1)     AS neutral_min,
-                       ROUND(distraction_sec / 60.0, 1) AS distraction_min
-                FROM plan_focus WHERE date = ?
-                ORDER BY focus_sec + neutral_sec + distraction_sec DESC
+                SELECT title, MAX(category) AS category,
+                       ROUND(SUM(focus_sec) / 60.0, 1)       AS focus_min,
+                       ROUND(SUM(neutral_sec) / 60.0, 1)     AS neutral_min,
+                       ROUND(SUM(distraction_sec) / 60.0, 1) AS distraction_min
+                FROM plan_focus_hourly WHERE date = ?
+                GROUP BY title
+                ORDER BY SUM(focus_sec + neutral_sec + distraction_sec) DESC
             """, (day,))]
             hourly = [dict(r) for r in conn.execute("""
                 SELECT CAST(strftime('%H', timestamp, 'localtime') AS INTEGER) AS hour,
@@ -536,8 +592,12 @@ class DBManager:
             """, (day,))]
         total = {k: round(sum(b[k] for b in blocks), 1)
                  for k in ("focus_min", "neutral_min", "distraction_min")}
+        rows14 = self.plan_rows(14, day)
+        sites7 = self.plan_distraction_rows(7, day)
         return {"date": day, **total, "blocks": blocks, "hourly": hourly,
-                "top_distractions": top}
+                "top_distractions": top,
+                "week": weekly_report(self.plan_rows(7, day), rows14, day),
+                "coach": suggestions(rows14, sites7)}
 
     HISTORY_TABLES = {
         "activity_events":    "timestamp",
@@ -549,7 +609,8 @@ class DBManager:
         "learned_patterns":   "last_seen",
         "sessions":           "start_time",
         "badges":             "unlocked_at",
-        "plan_focus":         "date",
+        "plan_focus_hourly":  "date",
+        "plan_distractions":  "date",
     }
 
     def purge_older_than(self, days: int) -> int:

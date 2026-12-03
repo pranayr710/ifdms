@@ -80,6 +80,8 @@ INBOUND: dict[str, dict[str, tuple]] = {
         "next_title": (_STR, False, _s(200)),
         "next_start": (_STR, False, _s(5)),
         "auto_mode": (_BOOL, False, None),
+        "block_sites": (_STR, False, _s(2000)),
+        "allow_sites": (_STR, False, _s(2000)),
     },
     "focus_timer": {
         "state": (_STR, True, _one_of("running", "paused", "stopped")),
