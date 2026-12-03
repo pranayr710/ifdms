@@ -103,12 +103,29 @@
       text-decoration: none; cursor: pointer; transition: all 0.2s;
     }
     .dashboard-link:hover { background: #4a90e2; color: #fff; }
+    .pair-box { margin-bottom: 10px; padding: 8px; border: 1px solid #4a90e2; border-radius: 6px; }
+    .pair-row { display: flex; gap: 6px; }
+    .pair-row input { flex: 1; padding: 6px; background: #11151f; color: #fff;
+                      border: 1px solid #333; border-radius: 4px; letter-spacing: 3px; }
+    .pair-status { margin-top: 6px; font-size: 11px; color: #aaa; }
+    .summary-toggle { display: block; width: 100%; margin-bottom: 8px; padding: 6px;
+                      background: #151a26; color: #ccc; border: 1px solid #333;
+                      border-radius: 6px; font-size: 11px; cursor: pointer; }
   </style>
 </head>
 <body>
   <div class="header">
-    <h2>⚡ IFDMS</h2>
+    <h2>⚡ DayForge</h2>
     <div class="status-dot" id="dot"></div>
+  </div>
+
+  <div id="pair-box" class="pair-box">
+    <div class="section-title">Pair with the daemon</div>
+    <div class="pair-row">
+      <input id="pair-code" inputmode="numeric" maxlength="6" placeholder="123456" autocomplete="off">
+      <button id="pair-btn" class="action-btn">Pair</button>
+    </div>
+    <div id="pair-status" class="pair-status"></div>
   </div>
 
   <div class="score-ring">
@@ -149,6 +166,11 @@
 
   <div class="section-title">Active Window</div>
   <div class="window-info" id="window-info">Waiting for backend...</div>
+
+  <button class="summary-toggle" id="summary-toggle"
+          title="Lets the daemon read this site's text to summarise it. Processed on this computer; off by default.">
+    Page summaries: off
+  </button>
 
   <a class="dashboard-link" id="dash-link">📊 Open Analytics Dashboard</a>
 

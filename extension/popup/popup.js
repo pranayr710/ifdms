@@ -1,4 +1,4 @@
-// IFDMS Popup script
+// DayForge extension popup
 
 const DASHBOARD_URL = "http://127.0.0.1:5000";
 
@@ -170,11 +170,68 @@ document.getElementById("reclaim-btn").addEventListener("click", () => {
   chrome.runtime.sendMessage({ type: "reclaim_focus_direct" });
   showAlert("🧹 Reclaiming focus…", "#e67e22");
 
-  // SECONDARY: also notify Flask for logging (fire-and-forget, non-blocking)
-  fetch("http://127.0.0.1:5000/api/reclaim", {
-    method: "POST", headers: { "Content-Type": "application/json" }, body: "{}"
-  }).catch(() => {});
+  // SECONDARY: also notify the daemon for logging (fire-and-forget, non-blocking)
+  chrome.storage.local.get("daemon_token", ({ daemon_token }) => {
+    if (!daemon_token) return;
+    fetch(`${DASHBOARD_URL}/api/reclaim`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-DayForge-Token": daemon_token },
+      body: "{}"
+    }).catch(() => {});
+  });
 });
+
+// ─── Pairing with the daemon ─────────────────────────────────────────────────
+
+const PAIR_TEXT = {
+  unpaired:   "Not paired. Enter the code shown on the dashboard.",
+  pairing:    "Pairing…",
+  wrong_code: "That code was wrong or expired. Check the dashboard and try again.",
+};
+
+function showPairState(s) {
+  const box = document.getElementById("pair-box");
+  box.style.display = s === "paired" ? "none" : "block";
+  document.getElementById("pair-status").textContent = PAIR_TEXT[s] || PAIR_TEXT.unpaired;
+}
+
+chrome.storage.local.get("pair_state", ({ pair_state }) => showPairState(pair_state || "unpaired"));
+chrome.runtime.onMessage.addListener((msg) => {
+  if (msg.type === "pair_state") showPairState(msg.payload?.state);
+});
+document.getElementById("pair-btn").addEventListener("click", () => {
+  const code = document.getElementById("pair-code").value.trim();
+  if (/^\d{6}$/.test(code)) chrome.runtime.sendMessage({ type: "pair_with_code", code });
+  else document.getElementById("pair-status").textContent = "The code is 6 digits.";
+});
+
+// ─── Page summaries: per-site opt-in ─────────────────────────────────────────
+
+async function currentHost() {
+  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+  try { return new URL(tab?.url || "").hostname; } catch { return ""; }
+}
+
+async function renderSummaryToggle() {
+  const host = await currentHost();
+  const { page_text_domains = [] } = await chrome.storage.local.get("page_text_domains");
+  const on = host && page_text_domains.includes(host);
+  const el = document.getElementById("summary-toggle");
+  el.textContent = host ? `Page summaries on ${host}: ${on ? "ON" : "off"}` : "Page summaries: not available here";
+  el.disabled = !host;
+}
+
+document.getElementById("summary-toggle").addEventListener("click", async () => {
+  const host = await currentHost();
+  if (!host) return;
+  const { page_text_domains = [] } = await chrome.storage.local.get("page_text_domains");
+  const next = page_text_domains.includes(host)
+    ? page_text_domains.filter((d) => d !== host)
+    : [...page_text_domains, host];
+  await chrome.storage.local.set({ page_text_domains: next });
+  renderSummaryToggle();
+});
+renderSummaryToggle();
 
 // ─── Dashboard link ───────────────────────────────────────────────────────────
 

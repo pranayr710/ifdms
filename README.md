@@ -1,166 +1,109 @@
-# IFDMS — Intelligent Focus & Distraction Management System
+# DayForge
 
-![Python](https://img.shields.io/badge/python-3.10+-blue.svg)
-![Architecture](https://img.shields.io/badge/architecture-concurrent%20asyncio%20%2B%20threading-orange.svg)
-![License](https://img.shields.io/badge/license-MIT-green.svg)
+**A local-first productivity system that knows what you are working on.**
 
-A full-stack concurrent productivity monitoring system. The backend daemon runs a real-time classification and intervention pipeline coordinating 10+ modules, while an asyncio WebSocket server manages multiple simultaneous clients (Chrome extension + desktop HUD) on a dedicated background thread.
-
----
-
-## Concurrent Architecture
+DayForge has three parts that run on your own machine and share no server:
 
 ```
-┌──────────────────────── Main Process ──────────────────────────┐
-│                                                                 │
-│  ┌──────────────────────────────────────────────────────────┐  │
-│  │           Sync Main Loop  (polls every 2 s)              │  │
-│  │                                                           │  │
-│  │  OSMonitor → IntentClassifier → FocusScorer              │  │
-│  │           → InterventionEngine → AdaptiveLearner         │  │
-│  │           → AchievementEngine → ProcrastinationDetector  │  │
-│  │                                                           │  │
-│  │  Reads/writes shared BrowserState (thread-safe)          │  │
-│  └──────────────────────┬───────────────────────────────────┘  │
-│                         │  shared state                         │
-│  ┌──────────────────────▼───────────────────────────────────┐  │
-│  │        Background Thread — asyncio Event Loop            │  │
-│  │                                                           │  │
-│  │   WebSocket Server (websockets library, port 8765)       │  │
-│  │        │                                                  │  │
-│  │   ┌────┴────────────────────┐                            │  │
-│  │   │  Client 1              │  Client 2                   │  │
-│  │   │  Chrome Extension      │  Desktop HUD                │  │
-│  │   └────────────────────────┘                            │  │
-│  │                                                           │  │
-│  │  Concurrent message dispatch: browser_update,            │  │
-│  │  tab_left, page_content, exam_mode_toggle, ...           │  │
-│  └──────────────────────────────────────────────────────────┘  │
-│                                                                 │
-│  Flask Dashboard (separate thread, port 5000)                  │
-└─────────────────────────────────────────────────────────────────┘
+ browser                         your computer
+ ┌──────────────────────┐        ┌───────────────────────────────────────────┐
+ │ extension/           │  WS    │ daemon/   (Python)                        │
+ │ tab URL, title,      │◄──────►│ window + tab → focus label → score,       │
+ │ blocking rules,      │ token  │ nudges, site/app blocking, page summaries │
+ │ page text (opt-in)   │        │ SQLite · dashboard on 127.0.0.1:5000      │
+ └──────────────────────┘        └───────────────────────────────────────────┘
+ ┌──────────────────────┐
+ │ app/   (React PWA)   │  timetable, routine, tasks, focus timer, learning
+ │ IndexedDB, offline   │  and career tracking; works with no daemon at all
+ └──────────────────────┘
 ```
 
-### Key concurrency decisions
+| Folder | What | Stack |
+|---|---|---|
+| [`app/`](app/) | The planner: day/week/month schedule merged from a timetable and routines, tasks and habits, a focus timer that logs exact seconds, DSA and curriculum tracking, analytics. [User guide](app/README.md) | React 19, TypeScript, Vite, Dexie (IndexedDB), Workbox PWA |
+| [`daemon/`](daemon/) | Watches the active window and tab, labels it focused or distracted, scores the session, nudges, blocks sites and apps. [Details](daemon/README.md) | Python 3, asyncio WebSocket, Flask, SQLite |
+| [`extension/`](extension/) | The browser side: reports the active tab, applies blocking rules, closes distracting tabs | Chrome Manifest V3 |
 
-| Problem | Solution |
-|---------|----------|
-| Blocking I/O (WebSocket) vs. blocking ML loop | asyncio event loop on dedicated thread; sync main loop is never blocked by I/O |
-| Shared mutable state across threads | `BrowserState` dataclass with atomic field updates; main loop reads after asyncio callback fires |
-| Multiple simultaneous WebSocket clients | `self.clients: set` + `asyncio.gather(*broadcasts)` for fan-out |
-| Scheduled domain blocking without drift | `broadcast_sync()` bridges sync→async via `loop.call_soon_threadsafe` |
-| Extension reconnects losing blocklist | `_pending_blocklist` re-sent on every new connection handshake |
+## Security: two holes found and closed
 
----
+The daemon listens only on `127.0.0.1`, which is easy to mistake for private. It is not:
+any web page you open can make requests to `127.0.0.1`.
 
-## Features
+1. **The WebSocket accepted anyone.** Browsers do not apply the same-origin policy to
+   WebSockets, so any site could connect to `ws://127.0.0.1:8765`, receive the stream of
+   window titles and URLs, and send `exam_mode_toggle` or `set_mode`.
+2. **The dashboard API allowed every origin** (`CORS(app)`) and parsed any body as JSON,
+   so any site could switch on hosts-file blocking, edit the blocklist, or read browsing
+   history and page summaries from `http://127.0.0.1:5000/api/…`.
 
-- **Real-time browser monitoring** — tab URL, title, switch rate via Chrome extension
-- **AI intent classification** — classifies browsing as FOCUS / NEUTRAL / DISTRACTED
-- **Adaptive scoring** — focus scores adjust based on historical user patterns
-- **Intervention engine** — nudges, overlays, grayscale trigger, tab reclaim
-- **Exam mode** — hard lock that blocks all non-whitelisted sites via OS hosts file
-- **Achievement system** — streak milestones and gamified focus rewards
-- **Burnout detection** — monitors session duration and enforces break prompts
-- **Scheduled blocking** — cron-style per-day / per-time domain schedules
-- **Flask dashboard** — live stats, blocklist management, session history
+Now:
 
----
+- The WebSocket refuses web-page origins at the HTTP upgrade (403), and every client must
+  send a 256-bit token as its first message or be closed within 5 seconds.
+- The browser extension gets the token by **pairing**: a 6-digit code shown on the
+  dashboard, single-use, expiring after 10 minutes and replaced after 5 wrong guesses.
+- Every message is validated against one schema ([`docs/protocol.md`](docs/protocol.md));
+  malformed ones are dropped.
+- The dashboard API has no CORS, requires the token in a header, and refuses requests
+  whose `Host` is not a loopback name, which stops DNS rebinding.
 
-## Stack
+`daemon/tests/` proves each of these against a running server.
 
-| Layer | Tech |
-|-------|------|
-| Backend daemon | Python 3.10, asyncio, websockets |
-| ML pipeline | scikit-learn (IntentClassifier), custom scoring |
-| Database | SQLite (aiosqlite-compatible via DBManager) |
-| Web dashboard | Flask + Jinja2 |
-| Browser extension | JavaScript (Manifest V3) |
-| IPC | WebSocket (JSON message protocol) |
-| OS-level blocking | Hosts file manipulation (admin), subprocess gating |
+## Privacy by default
 
----
+Page text is never read unless you turn summaries on for that site; key presses are
+counted, never recorded; nothing goes to a remote model unless you set
+`DAYFORGE_REMOTE_AI=1`; history is deleted after 30 days; and the dashboard has a
+**Delete all my history** button that also rewrites the database file. Full table:
+[`docs/privacy.md`](docs/privacy.md).
 
-## Installation
+## Run it
+
+The app on its own:
 
 ```bash
-git clone https://github.com/pranayr710/ifdms.git
-cd ifdms/backend
-pip install -r requirements.txt
+cd app && npm install && npm run dev        # http://localhost:5173
 ```
 
-### Run
+With the daemon and extension:
 
 ```bash
-# Windows (launches backend + dashboard)
-start_ifdms.bat
-
-# Or manually
-cd backend
-python main.py
+cd daemon && pip install -r requirements.txt && python main.py
+# chrome://extensions → Developer mode → Load unpacked → extension/
+# open the extension popup and type the pairing code shown on http://127.0.0.1:5000
 ```
 
-Load the Chrome extension from `extension/` via `chrome://extensions` → Load unpacked.
+`scripts/start-daemon.sh` (macOS/Linux) and `scripts\start-daemon.bat` (Windows) start the
+daemon from anywhere. Site and app blocking through the hosts file needs an administrator
+shell; the window monitor uses Windows APIs.
 
----
+## Tests
 
-## WebSocket Message Protocol
-
-### Inbound (from extension / HUD)
-| Type | Payload |
-|------|---------|
-| `browser_update` | `{url, title, tab_count, switch_rate}` |
-| `tab_left` | `{time_on_tab}` |
-| `page_content` | `{text}` |
-| `set_mode` | `{mode: "Balanced"|"Deep Focus"|"Chill"}` |
-| `exam_mode_toggle` | `{enabled: bool}` |
-| `user_action` | `{action: "dismiss_overlay"}` |
-| `reclaim_complete` | `{tabs_closed: int}` |
-
-### Outbound (to extension / HUD)
-| Type | Payload |
-|------|---------|
-| `state_update` | Focus score, tier, session stats |
-| `trigger_intervention` | Overlay / nudge message |
-| `sync_blocklist` | `{domains: [...]}` |
-| `burnout_warning` | Risk level + reason |
-| `badge_unlocked` | Achievement details |
-| `pomodoro_phase` | `{phase: "work"|"break", remaining_s}` |
-
----
-
-## Project Structure
-
-```
-.
-├── backend/
-│   ├── main.py                  # Entry point, main sync loop
-│   ├── core/
-│   │   ├── monitor.py           # OS-level activity polling
-│   │   ├── classifier.py        # Intent classification
-│   │   ├── scoring.py           # Focus scoring
-│   │   ├── intervention.py      # Intervention engine
-│   │   ├── adaptive_learner.py  # Per-user pattern learning
-│   │   ├── session_manager.py   # Session lifecycle
-│   │   ├── ai_assistant.py      # LLM-powered summaries
-│   │   ├── achievements.py      # Gamification
-│   │   ├── notifier.py          # System notifications
-│   │   ├── procrastination.py   # Loop / rabbit-hole detection
-│   │   ├── os_gatekeeper.py     # App-level blocking
-│   │   └── net_blocker.py       # Hosts-file blocking
-│   ├── network/
-│   │   └── ws_server.py         # asyncio WebSocket IPC server
-│   ├── data/
-│   │   └── db_manager.py        # SQLite persistence
-│   └── dashboard/
-│       └── app.py               # Flask dashboard
-├── extension/                   # Chrome extension (Manifest V3)
-├── frontend/                    # Desktop HUD
-└── start_ifdms.bat
+```bash
+cd app && npm run lint && npm run build
+cd daemon && python -m pytest tests
 ```
 
----
+CI runs both on every push (`.github/workflows/ci.yml`).
 
-## License
+## Docs
 
-MIT
+- [`docs/protocol.md`](docs/protocol.md): every WebSocket message, and how clients authenticate
+- [`docs/privacy.md`](docs/privacy.md): what is collected, where it goes, how long it stays
+- [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md), [`docs/DATABASE_SCHEMA.md`](docs/DATABASE_SCHEMA.md), [`docs/DESIGN.md`](docs/DESIGN.md): the app
+
+## Team
+
+- [@pranayr710](https://github.com/pranayr710): the daemon and extension
+  (IFDMS), the merge, security and privacy work, the app's Aurora Glass redesign and
+  correctness fixes
+- [@ysujith728](https://github.com/ysujith728) (Sujith): the app's foundation: offline-first PWA,
+  schedule and timetable engine, date navigation, the exact-second focus timer, theme
+  settings, YouTube and dev redirects
+
+## History
+
+This repository started as IFDMS (the daemon and extension, first commit `525b881`). The
+DayForge app ([pranayr710/DayForge](https://github.com/pranayr710/DayForge)) was merged in
+with its history, and the IFDMS code moved to `daemon/` and `extension/`
+(`git log --follow daemon/core/classifier.py`).

@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
-  "name": "IFDMS Focus Monitor",
+  "name": "DayForge Focus",
   "version": "1.0",
-  "description": "Context-Aware Focus Intelligence — browser layer for IFDMS",
+  "description": "Browser side of the DayForge daemon: tab context, site blocking and focus nudges",
   "permissions": [
     "tabs",
     "storage",
@@ -25,7 +25,7 @@
   ],
   "action": {
     "default_popup": "popup/popup.html",
-    "default_title": "IFDMS Focus Monitor"
+    "default_title": "DayForge Focus"
   },
   "declarative_net_request": {
     "rule_resources": [

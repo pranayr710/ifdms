@@ -1,4 +1,12 @@
-// IFDMS Background Service Worker v2.1
+// DayForge extension — background service worker
+//
+// AUTH: the daemon refuses any WebSocket whose first message is not
+// {type:"hello", token} (or, once, {type:"pair", code}). The token is obtained by
+// pairing: the user types the 6-digit code shown on the daemon's dashboard into
+// the popup, and the daemon answers with the token, kept in chrome.storage.local.
+//
+// PRIVACY: page text is read only on sites the user turned summaries on for in
+// the popup ("page_text_domains"); everywhere else request_page_content is ignored.
 //
 // KEY FIX: Chrome MV3 alarms have a 1-minute MINIMUM. We cannot use alarms
 // for 2-second polling. Instead, content.js opens a long-lived port which
@@ -9,7 +17,10 @@ const WS_URL    = "ws://127.0.0.1:8765";
 const POLL_MS   = 2000;
 
 let ws          = null;
-let wsReady     = false;
+let wsReady     = false;     // true only after the daemon accepted us
+let authToken   = null;
+let pendingPairCode = null;  // set by the popup; sent instead of the token once
+let reconnectTimer  = null;
 
 // Keepalive ports from content scripts (keeps SW alive)
 const keepalivePorts = new Set();
@@ -46,21 +57,76 @@ chrome.runtime.onConnect.addListener((port) => {
 
 // ── WebSocket ─────────────────────────────────────────────────────────────────
 
-function connectWS() {
-  try { ws?.close(); } catch {}
-  ws = new WebSocket(WS_URL);
+const CLOSE_AUTH_FAILED = 4001;
 
-  ws.onopen = () => {
-    wsReady = true;
-    send({ type: "extension_connected", payload: { version: "2.1" } });
-    // Start real-time polling now that WS is live
-    startPolling();
+function setPairState(state) {
+  chrome.storage.local.set({ pair_state: state });
+  chrome.runtime.sendMessage({ type: "pair_state", payload: { state } }).catch(() => {});
+}
+
+function scheduleReconnect() {
+  clearTimeout(reconnectTimer);
+  reconnectTimer = setTimeout(connectWS, 3000);
+}
+
+async function connectWS() {
+  clearTimeout(reconnectTimer);
+  const { daemon_token } = await chrome.storage.local.get("daemon_token");
+  authToken = daemon_token || null;
+  if (!authToken && !pendingPairCode) {
+    setPairState("unpaired");      // nothing to authenticate with: wait for the popup
+    return;
+  }
+  try { ws?.close(); } catch {}
+  const sock = new WebSocket(WS_URL);
+  ws = sock;
+
+  sock.onopen = () => {
+    sock.send(JSON.stringify(pendingPairCode
+      ? { type: "pair", code: pendingPairCode }
+      : { type: "hello", token: authToken }));
   };
-  ws.onmessage = (e) => {
-    try { handleBackendMsg(JSON.parse(e.data)); } catch {}
+  sock.onmessage = (e) => {
+    let msg;
+    try { msg = JSON.parse(e.data); } catch { return; }
+    if (msg.type === "welcome" || msg.type === "paired") {
+      if (msg.type === "paired") {
+        authToken = msg.payload?.token || null;
+        chrome.storage.local.set({ daemon_token: authToken });
+        pendingPairCode = null;
+      }
+      wsReady = true;
+      setPairState("paired");
+      send({ type: "extension_connected", payload: { version: "2.1" } });
+      startPolling();
+      return;
+    }
+    try { handleBackendMsg(msg); } catch {}
   };
-  ws.onclose  = () => { wsReady = false; setTimeout(connectWS, 3000); };
-  ws.onerror  = () => { wsReady = false; try { ws.close(); } catch {} };
+  sock.onclose = (e) => {
+    if (sock !== ws) return;       // an older socket we already replaced
+    wsReady = false;
+    if (e.code === CLOSE_AUTH_FAILED) {
+      // A wrong code, or a token the daemon no longer knows: retrying cannot help.
+      if (pendingPairCode) {
+        pendingPairCode = null;
+        setPairState("wrong_code");
+      } else {
+        chrome.storage.local.remove("daemon_token");
+        setPairState("unpaired");
+      }
+      return;
+    }
+    scheduleReconnect();           // daemon not running: keep trying
+  };
+  sock.onerror = () => { try { sock.close(); } catch {} };
+}
+
+/** Called from the popup with the code from the dashboard. */
+function pairWithCode(code) {
+  pendingPairCode = String(code || "").trim();
+  setPairState("pairing");
+  connectWS();
 }
 
 function send(obj) {
@@ -382,6 +448,11 @@ async function showNudge(message) {
 async function extractAndSendPage(tabId) {
   if (!tabId) return;
   try {
+    // Off unless the user turned summaries on for this site in the popup.
+    const tab = await chrome.tabs.get(tabId);
+    const host = new URL(tab.url || "about:blank").hostname;
+    const { page_text_domains = [] } = await chrome.storage.local.get("page_text_domains");
+    if (!host || !page_text_domains.includes(host)) return;
     const [{ result }] = await chrome.scripting.executeScript({
       target: { tabId },
       func:   () => ({ text: document.body?.innerText?.slice(0, 3000) || "", title: document.title, url: location.href })
@@ -405,6 +476,10 @@ chrome.runtime.onMessage.addListener((msg) => {
     // This is the primary path: works even if the WS is not connected.
     case "reclaim_focus_direct":
       reclaimFocus(true);   // force=true — user explicitly chose to reclaim
+      break;
+
+    case "pair_with_code":
+      pairWithCode(msg.code);
       break;
   }
 });
